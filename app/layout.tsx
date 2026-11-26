@@ -1,27 +1,35 @@
 import type { Metadata } from "next";
-import { Inter, Space_Grotesk, IBM_Plex_Mono } from "next/font/google";
+import localFont from "next/font/local";
 import { StoreHydrator } from "@/components/shell/store-hydrator";
 import { BusyOverlay } from "@/components/shell/busy-overlay";
 import { DialogHost } from "@/components/ui/confirm-dialog";
 import { THEME_BOOT_SCRIPT } from "@/lib/shell/theme";
 import "./globals.css";
 
-const inter = Inter({
+// REPO TEST: font di-host sendiri (app/fonts, subset latin) supaya build tidak bergantung pada
+// unduhan dari Google Fonts (di Vercel unduhan itu gagal: "Can't resolve @vercel/turbopack-next/internal/font/google/font").
+const inter = localFont({
   variable: "--font-plex-sans",
-  subsets: ["latin"],
-  weight: ["400", "500", "600", "700"],
+  src: "./fonts/Inter-latin-variable.woff2",
+  weight: "400 700",
+  display: "swap",
 });
 
-const spaceGrotesk = Space_Grotesk({
+const spaceGrotesk = localFont({
   variable: "--font-space-grotesk",
-  subsets: ["latin"],
-  weight: ["500", "600", "700"],
+  src: "./fonts/SpaceGrotesk-latin-variable.woff2",
+  weight: "500 700",
+  display: "swap",
 });
 
-const plexMono = IBM_Plex_Mono({
+const plexMono = localFont({
   variable: "--font-plex-mono",
-  subsets: ["latin"],
-  weight: ["400", "500", "600"],
+  src: [
+    { path: "./fonts/IBMPlexMono-400.woff2", weight: "400", style: "normal" },
+    { path: "./fonts/IBMPlexMono-500.woff2", weight: "500", style: "normal" },
+    { path: "./fonts/IBMPlexMono-600.woff2", weight: "600", style: "normal" },
+  ],
+  display: "swap",
 });
 
 export const metadata: Metadata = {
