@@ -60,7 +60,8 @@ max_client_conn = 100
 [db.migrations]
 # If disabled, migrations will be skipped during a db push or reset.
 # ERP 38: struktur database lokal disalin dari live lewat scripts/dev/db-sync.sh, bukan dari supabase/migrations.
-enabled = false
+# REPO TEST: diaktifkan supaya `supabase db push` membangun struktur di project Supabase TEST dari migration.
+enabled = true
 # Specifies an ordered list of schema files, directories, or glob patterns that describe your database.
 # Supports paths relative to supabase directory: "./schemas/*.sql", "./database".
 schema_paths = []
