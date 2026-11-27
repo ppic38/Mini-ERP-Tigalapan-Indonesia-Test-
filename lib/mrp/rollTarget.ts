@@ -130,6 +130,24 @@ export type RollTargetInfo = {
 
 const sumOf = (r: Record<string, number>) => Object.values(r).reduce((a, c) => a + c, 0);
 
+/** Target 1 roll untuk SATU baris Aduan Pola tertentu dari bruto (tanpa harus ada batch/code roll) -- dipakai Form Rasio untuk roll
+ *  yang belum di-Resting. `awal` = qty aduan / jumlah roll aduan; `baru` = dari bruto kalau kategori diterapkan dan bruto valid, selain itu = awal. */
+export function estimateRollTarget(aduanRow: AduanPolaRow, lengan: string, grossKg: number | null, kategori: string | undefined | null): RollTargetInfo {
+  const awal: Record<string, number> = {};
+  if (aduanRow.qtyRoll > 0) for (const s of aduanRow.sizes) awal[s.size] = Math.round(s.qty / aduanRow.qtyRoll);
+  const totalAwal = sumOf(awal);
+  const plain: RollTargetInfo = { awal, baru: awal, totalAwal, totalBaru: totalAwal, delta: 0, grossKg, applied: false, outOfRange: false };
+  if (grossKg === null || totalAwal <= 0 || !kategoriUsesBrutoTarget(kategori)) return plain;
+  const total = brutoTargetTotal(lengan, grossKg);
+  if (total === null) return plain;
+  const baru = distributeByWeights(
+    aduanRow.sizes.map((s) => ({ size: s.size, w: s.qty })),
+    total
+  );
+  const totalBaru = sumOf(baru);
+  return { ...plain, baru, totalBaru, delta: totalBaru - totalAwal, applied: true, outOfRange: brutoOutOfRange(lengan, grossKg) };
+}
+
 /** Target awal + target dari bruto untuk 1 roll/batch. Tanpa indeks (mis. di server tanpa konteks) = target awal saja. */
 export function rollTargetInfo(batch: ProductionBatch, aduanRows: AduanPolaRow[], index: RollTargetIndex | null): RollTargetInfo {
   const awal = standardTargetSizes(batch, aduanRows);
