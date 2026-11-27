@@ -6,6 +6,7 @@ import { ColumnMenu, useColumnVisibility } from "@/components/ui/column-menu";
 import { Info } from "lucide-react";
 import { NumberInput } from "@/components/mrp/number-input";
 import { StatusPill } from "@/components/ui/status-pill";
+import { RollTargetNote } from "@/components/mrp/roll-target-note";
 import { Button } from "@/components/ui/button";
 import { Tabs } from "@/components/ui/tabs";
 import { SizeQtyControl } from "@/components/mrp/size-qty-control";
@@ -1465,6 +1466,7 @@ export function ProductionCuttingTab({ vendorId }: { vendorId: string }) {
                               ) : (
                                 <span className="text-text-muted">Target: {targetTotal} pcs</span>
                               )}
+                              <RollTargetNote batch={b} aduanRows={detail?.aduanRows ?? []} />
                               {b.cuttingApproval?.status === "PENDING" && <StatusPill tone="warning">Menunggu persetujuan akun utama</StatusPill>}
                               {b.cuttingApproval?.status === "APPROVED" && <StatusPill tone="success">Disetujui akun utama</StatusPill>}
                               <SysadminBatchActions batch={b} invoices={invoices} />
@@ -1877,6 +1879,7 @@ export function ProductionCuttingTab({ vendorId }: { vendorId: string }) {
                                 <span className="font-mono text-[11px] text-text-muted max-md:text-[12.5px]">
                                   {actualTotal} / {targetTotal} pcs
                                 </span>
+                                <RollTargetNote batch={b} aduanRows={modalDetail?.aduanRows ?? []} className="basis-full" />
                                 {b.closedAt && (
                                   <span className="font-sans text-[10.5px] text-text-muted">Roll sudah ditutup: kalau cutting bertambah, Finish Good tambahannya diinput lewat Edit FG</span>
                                 )}

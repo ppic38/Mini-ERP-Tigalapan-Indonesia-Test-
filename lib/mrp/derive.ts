@@ -2,6 +2,7 @@ import { MATERIAL_RATE_PER_ROLL, ROLL_KG_ESTIMATE, VENDOR_PRODUKSI } from "./see
 import type { MrpDetail, PpicApprovalStatus } from "./store";
 import type { EkspedisiRateRow, HargaKainPksRow, HargaKainRow, HargaKerahMansetRow, HargaMaklonRow, HargaRibRow, ItemSellingPriceRow, KerahMansetSettingRow, SupplierRow, VendorProduksiMasterRow } from "./masterData";
 import { MIGRASI_SUPPLIER } from "./migrationTypes";
+import { buildRollTargetIndex, rollTargetInfo, standardTargetSizes, type RollTargetIndex, type RollTargetInfo } from "./rollTarget";
 import type { AduanPolaRow, ColorBreakdown, DeliveryItemKind, DeliveryKoli, DeliveryKoliItem, Lengan, LenganGroup, MaklonInvoice, MaklonPO, MaterialPO, MaterialRow, Mrp, ProductionBatch, ProductionGroupMeta, ProductionResult, ProductionResultKind, ProductionYieldResolution, RawMaterialInvoice, ShippableKind, Usia, VendorDepositEntry, VendorInvoice, VendorInvoiceLine, WarehouseReceipt } from "./types";
 
 export function formatRupiah(n: number) {
@@ -2632,26 +2633,58 @@ export function targetSizesForGroup(mrpId: string, warna: string, lengan: Lengan
   const out: Record<string, number> = {};
   for (const b of batches) {
     if (b.mrpId !== mrpId || b.warna !== warna || b.lengan !== lengan || !b.cuttingAt) continue;
-    const aduanRow = detail.aduanRows.find((a) => a.id === b.aduanRowId);
-    if (!aduanRow || aduanRow.qtyRoll <= 0) continue;
-    const ratio = b.qtyRoll / aduanRow.qtyRoll;
-    for (const s of aduanRow.sizes) out[s.size] = (out[s.size] ?? 0) + Math.round(s.qty * ratio);
+    // Target per roll (sudah menyesuaikan bruto untuk kategori yang diterapkan; selain itu = target awal).
+    for (const [size, qty] of Object.entries(targetSizesForBatch(b, detail.aduanRows))) out[size] = (out[size] ?? 0) + qty;
   }
   return out;
 }
 
-/** Target qty per SIZE untuk 1 roll/batch tertentu — aduanRow.sizes diprorate dengan rasio
- *  qtyRoll batch ini terhadap total qtyRoll rencana aduan itu (sama logikanya dengan
- *  targetSizesForGroup, tapi untuk 1 batch saja, bukan digabung se-grup). Dipakai untuk
- *  menampilkan target di form "Timbang roll"/"Update ke Cutting" Cutting tab, dan sebagai
- *  penyebut yield per roll (lihat productionYieldAlertsList). */
+// ─── Target cutting dari BRUTO roll (owner 2026-11-27; aturan & penjelasan: lib/mrp/rollTarget.ts) ───
+// Sumber data (invoice material + grup lengan) didaftarkan oleh store browser, jadi puluhan pemanggil
+// targetSizesForBatch/targetSizesForGroup tidak perlu mengubah tanda tangan fungsinya dan selalu memakai data terbaru
+// (termasuk perubahan optimistic). Di server tidak ada sumber terdaftar -> target awal; aksi server yang butuh target dari bruto
+// memanggil rollTargetInfo sendiri dengan indeks dari database (lihat loadBatchTargetSizes di actions.ts).
+type RollTargetSource = () => { invoices: RawMaterialInvoice[]; mrpDetails: MrpDetail[] };
+let rollTargetSource: RollTargetSource | null = null;
+let rollTargetCache: { invoices: RawMaterialInvoice[]; mrpDetails: MrpDetail[]; index: RollTargetIndex } | null = null;
+
+export function registerRollTargetSource(source: RollTargetSource | null): void {
+  rollTargetSource = source;
+  rollTargetCache = null;
+}
+
+function activeRollTargetIndex(): RollTargetIndex | null {
+  if (!rollTargetSource) return null;
+  const { invoices, mrpDetails } = rollTargetSource();
+  if (!rollTargetCache || rollTargetCache.invoices !== invoices || rollTargetCache.mrpDetails !== mrpDetails) {
+    rollTargetCache = {
+      invoices,
+      mrpDetails,
+      index: buildRollTargetIndex(
+        invoices,
+        mrpDetails.flatMap((d) => d.lenganGroups)
+      ),
+    };
+  }
+  return rollTargetCache.index;
+}
+
+/** Target awal (acuan PPIC) + target dari bruto + selisihnya untuk 1 roll. Dipakai tampilan "target awal → target baru". */
+export function rollTargetInfoForBatch(batch: ProductionBatch, aduanRows: AduanPolaRow[]): RollTargetInfo {
+  return rollTargetInfo(batch, aduanRows, activeRollTargetIndex());
+}
+
+/** Target qty per SIZE untuk 1 roll/batch tertentu. Untuk kategori yang memakai bruto (saat ini COMBED 24S) hasilnya
+ *  menyesuaikan bruto roll (lihat rollTarget.ts); selain itu = target awal: aduanRow.sizes diprorate dengan rasio
+ *  qtyRoll batch ini terhadap total qtyRoll rencana aduan itu. Dipakai untuk menampilkan target di form "Timbang roll"/
+ *  "Update ke Cutting" Cutting tab, dan sebagai penyebut yield per roll (lihat productionYieldAlertsList). */
 export function targetSizesForBatch(batch: ProductionBatch, aduanRows: AduanPolaRow[]): Record<string, number> {
-  const aduanRow = aduanRows.find((a) => a.id === batch.aduanRowId);
-  if (!aduanRow || aduanRow.qtyRoll <= 0) return {};
-  const ratio = batch.qtyRoll / aduanRow.qtyRoll;
-  const out: Record<string, number> = {};
-  for (const s of aduanRow.sizes) out[s.size] = Math.round(s.qty * ratio);
-  return out;
+  return rollTargetInfoForBatch(batch, aduanRows).baru;
+}
+
+/** Target AWAL (sebelum penyesuaian bruto) per size untuk 1 roll -- acuan perubahan target. */
+export function standardTargetSizesForBatch(batch: ProductionBatch, aduanRows: AduanPolaRow[]): Record<string, number> {
+  return standardTargetSizes(batch, aduanRows);
 }
 
 /** Yield CUTTING 1 warna·lengan satu vendor di 1 MRP (owner 2026-10-06: "hasil cutting juga
@@ -2727,6 +2760,11 @@ export type ProductionYieldAlertRow = {
   qtyRoll?: number;
   targetBySize?: Record<string, number>;
   actualBySize?: Record<string, number>;
+  /** Target dari BRUTO roll (lib/mrp/rollTarget.ts): `targetBySize` sudah target baru; di sini target awal (acuan PPIC), bruto, dan penanda diterapkan/di luar range. */
+  targetAwalBySize?: Record<string, number>;
+  grossKg?: number | null;
+  targetFromBruto?: boolean;
+  grossOutOfRange?: boolean;
 };
 
 /** Roll yang sudah dicutting & diisi hasil aduannya tapi yield-nya (aktual/target) di bawah
@@ -2742,8 +2780,9 @@ export function productionYieldAlertsList(
   for (const b of batches) {
     if (!b.cuttingAt || !b.sizeQty) continue;
     const detail = mrpDetailFor(b.mrpId, mrpDetails);
-    const target = targetSizesForBatch(b, detail?.aduanRows ?? []);
-    const targetQty = Object.values(target).reduce((a, c) => a + c, 0);
+    const targetInfo = rollTargetInfoForBatch(b, detail?.aduanRows ?? []);
+    const target = targetInfo.baru;
+    const targetQty = targetInfo.totalBaru;
     if (targetQty <= 0) continue;
     const actualQty = Object.values(b.sizeQty).reduce((a, c) => a + c, 0);
     const yieldPct = (actualQty / targetQty) * 100;
@@ -2765,6 +2804,10 @@ export function productionYieldAlertsList(
       qtyRoll: b.qtyRoll,
       targetBySize: target,
       actualBySize: { ...b.sizeQty },
+      targetAwalBySize: targetInfo.awal,
+      grossKg: targetInfo.grossKg,
+      targetFromBruto: targetInfo.applied,
+      grossOutOfRange: targetInfo.outOfRange,
     });
   }
   return out.sort((a, b) => (a.cuttingAt < b.cuttingAt ? 1 : -1));
