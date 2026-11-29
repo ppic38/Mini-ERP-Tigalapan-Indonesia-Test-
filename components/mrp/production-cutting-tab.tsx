@@ -235,8 +235,6 @@ export function ProductionCuttingTab({ vendorId }: { vendorId: string }) {
   // bisa mencakup beberapa warna) -- urutan = prioritas pengisian saat jumlah roll < total.
   const [pickWarnas, setPickWarnas] = useState<string[]>([]);
   const [pickChecked, setPickChecked] = useState<Set<string>>(new Set());
-  const [fillGramasi, setFillGramasi] = useState(0);
-  const [fillSetting, setFillSetting] = useState("");
   const [submitting, setSubmitting] = useState(false);
   const [restingError, setRestingError] = useState<string | null>(null);
 
@@ -530,8 +528,8 @@ export function ProductionCuttingTab({ vendorId }: { vendorId: string }) {
         // Berat bersih dikosongkan (revisi 2026-10-09, owner): operator mengisi hasil timbangan sendiri.
         // Resting baru bisa diklik setelah semua roll terisi (canRest). Roll yang sudah pernah ditimbang tetap terisi.
         netKg: roll.netKg ?? 0,
-        gramasi: fillGramasi,
-        setting: fillSetting,
+        gramasi: 0,
+        setting: "",
         codeRoll: roll.codeRoll,
       })),
     ]);
@@ -553,9 +551,6 @@ export function ProductionCuttingTab({ vendorId }: { vendorId: string }) {
   }
   function removeLine(id: string) {
     setLines((prev) => prev.filter((l) => l.id !== id));
-  }
-  function applyFillToAll() {
-    setLines((prev) => prev.map((l) => ({ ...l, gramasi: fillGramasi > 0 ? fillGramasi : l.gramasi, setting: fillSetting.trim() ? fillSetting : l.setting })));
   }
 
   const claimableLines = visibleLines.filter((l) => rollVariance(l.roll, l.netKg).claimable);
@@ -793,21 +788,6 @@ export function ProductionCuttingTab({ vendorId }: { vendorId: string }) {
                   </Button>
                   {warnaOptions.length === 0 && <span className="font-sans text-[11px] text-text-muted max-md:w-full">Tidak ada roll yang tersedia untuk aduan pola ini.</span>}
                 </div>
-                {visibleLines.length > 0 && (
-                  <div className="flex flex-wrap items-end gap-2 max-md:grid max-md:w-full max-md:grid-cols-2">
-                    <div>
-                      <div className="font-sans text-[10px] font-medium uppercase tracking-wider text-text-muted">Gramasi semua</div>
-                      <NumberInput value={fillGramasi} onChange={setFillGramasi} decimals={2} commaOnly emptyWhenZero placeholder="mis. 180" className="input mt-0.5 w-[90px] text-right max-md:w-full" />
-                    </div>
-                    <div>
-                      <div className="font-sans text-[10px] font-medium uppercase tracking-wider text-text-muted">Setting semua</div>
-                      <input value={fillSetting} onChange={(e) => setFillSetting(e.target.value)} placeholder="mis. lebar / heat setting" className="input mt-0.5 w-[170px] max-md:w-full" />
-                    </div>
-                    <Button onClick={applyFillToAll} variant="accent" size="sm" className="max-md:col-span-2 max-md:min-h-10 max-md:rounded-full max-md:text-[12.5px]">
-                      Terapkan ke semua
-                    </Button>
-                  </div>
-                )}
               </div>
 
               <div className="mt-2 overflow-x-auto rounded-md border border-[#CFE0EF] bg-white max-md:mt-3 max-md:rounded-2xl max-md:border-[#E5E7EB]">
@@ -855,15 +835,13 @@ export function ProductionCuttingTab({ vendorId }: { vendorId: string }) {
                       >
                         {target ? (
                           <>
-                            <span className="font-mono text-[15px] font-semibold text-[#1F2D3A]">{target.info.totalBaru}</span>
-                            <span className="text-[11px] text-text-muted">pcs</span>
-                            {target.info.applied && target.info.delta !== 0 && (
-                              <span className={"rounded px-1 py-[1px] font-mono text-[10.5px] font-medium " + (target.info.delta > 0 ? "bg-success-bg text-success-fg" : "bg-warning-bg text-warning-fg")}>
-                                {target.info.delta > 0 ? "+" : "−"}
-                                {Math.abs(target.info.delta)}
-                              </span>
+                            {target.sizesText && (
+                              <>
+                                <span className="font-mono text-[12px] text-[#31414F]">{target.sizesText}</span>
+                                <span aria-hidden className="mx-1 inline-block h-4 w-px self-center bg-[#B8C6D3]" />
+                              </>
                             )}
-                            {target.sizesText && <span className="font-mono text-[11px] text-text-muted">· {target.sizesText}</span>}
+                            <span className="font-mono text-[12px] text-[#31414F]">Total {target.info.totalBaru} pcs</span>
                             {target.info.outOfRange && <span className="rounded bg-warning-bg px-1.5 py-[1px] text-[10px] text-warning-fg">bruto di luar range, perlu dicek</span>}
                           </>
                         ) : (
