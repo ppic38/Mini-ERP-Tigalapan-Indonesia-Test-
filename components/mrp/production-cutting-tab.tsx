@@ -7,6 +7,7 @@ import { Info } from "lucide-react";
 import { NumberInput } from "@/components/mrp/number-input";
 import { StatusPill } from "@/components/ui/status-pill";
 import { RollTargetNote } from "@/components/mrp/roll-target-note";
+import { estimateRollTarget } from "@/lib/mrp/rollTarget";
 import { Button } from "@/components/ui/button";
 import { Tabs } from "@/components/ui/tabs";
 import { SizeQtyControl } from "@/components/mrp/size-qty-control";
@@ -159,8 +160,8 @@ const SESSION_COLS_DEFAULT = ["warna", "roll", "resting", "durasi", "hasil"];
 // roll | Gramasi | Setting | Cutting | Hasil Aduan/Yield | Detail Size.
 const CUTTING_BATCH_COLUMNS = "minmax(150px,1fr) minmax(130px,0.8fr) minmax(90px,0.5fr) minmax(110px,0.7fr) minmax(150px,0.9fr) minmax(170px,1fr) minmax(230px,1.4fr)";
 
-// Kolom "List roll": Warna | Code roll | Berat kotor | Berat bersih | Selisih | Gramasi | Setting | Aksi.
-const LIST_GRID = "minmax(140px,1fr) minmax(130px,0.9fr) minmax(90px,0.6fr) minmax(110px,0.7fr) minmax(130px,0.9fr) minmax(90px,0.6fr) minmax(120px,0.8fr) minmax(130px,0.8fr)";
+// Kolom "List roll": Warna | Code roll | Berat kotor | Target cutting | Berat bersih | Selisih | Gramasi | Setting | Aksi.
+const LIST_GRID = "minmax(140px,1fr) minmax(130px,0.9fr) minmax(90px,0.6fr) minmax(150px,1fr) minmax(110px,0.7fr) minmax(130px,0.9fr) minmax(90px,0.6fr) minmax(120px,0.8fr) minmax(130px,0.8fr)";
 
 /** Nama pelaku unik dari beberapa roll (satu sesi resting bisa dikerjakan >1 orang), digabung " | " (ditampilkan sebagai daftar username oleh PicText); kosong = tampil "-". */
 function uniqueNames(xs: (string | undefined)[]): string | undefined {
@@ -757,8 +758,28 @@ export function ProductionCuttingTab({ vendorId }: { vendorId: string }) {
     return Array.from(map.values()).sort((a, b) => a.warna.localeCompare(b.warna, "id-ID"));
   };
 
+  // Target cutting tiap roll di List roll: baris aduan yang dipakai sama dengan saat tombol Resting ditekan (submitResting), target dihitung dari
+  // berat kotor (bruto) roll itu bila kategorinya memakai target bruto (lib/mrp/rollTarget.ts), selain itu target awal dari aduan.
+  const lineTargets = new Map<string, { info: ReturnType<typeof estimateRollTarget>; sizesText: string }>();
+  if (selectedGroup) {
+    const rowRemaining = new Map(selectedGroup.rows.map((r) => [r.id, r.available]));
+    for (const l of visibleLines) {
+      const rowsOfWarna = selectedGroup.rows.filter((r) => r.warna === l.roll.warna);
+      const row = rowsOfWarna.find((r) => (rowRemaining.get(r.id) ?? 0) > 0) ?? rowsOfWarna[0];
+      if (!row) continue;
+      rowRemaining.set(row.id, (rowRemaining.get(row.id) ?? 0) - 1);
+      const kategori = selectedDetail?.lenganGroups.find((g) => g.id === row.lenganGroupId)?.kategori;
+      const info = estimateRollTarget(row, row.lengan, l.roll.grossKg, kategori);
+      const sizesText = Array.from(new Set(row.sizes.map((s) => s.size)))
+        .filter((sz) => (info.baru[sz] ?? 0) > 0)
+        .map((sz) => `${sz} ${info.baru[sz]}`)
+        .join(" · ");
+      lineTargets.set(l.id, { info, sizesText });
+    }
+  }
+
   // Panel "List roll" untuk aduan pola terpilih -- dirender tepat di bawah tabel lengan-nya.
-  const builderPanel = selectedGroup && visibleLines.length > 0 ? (
+  const builderPanel =selectedGroup && visibleLines.length > 0 ? (
             <div className="border-t border-[#CFE0EF] bg-info-bg p-4">
               <div className="font-sans text-xs font-semibold text-info-fg">
                 {selectedGroup.kode} · {selectedGroup.lengan} — roll yang akan di-resting
@@ -791,12 +812,13 @@ export function ProductionCuttingTab({ vendorId }: { vendorId: string }) {
 
               <div className="mt-2 overflow-x-auto rounded-md border border-[#CFE0EF] bg-white max-md:mt-3 max-md:rounded-2xl max-md:border-[#E5E7EB]">
                 <div
-                  className="m-hide grid min-w-[1080px] gap-x-3 bg-[#F7F9FB] px-3 py-1.5 font-sans text-[10px] font-medium uppercase tracking-wider text-text-muted"
+                  className="m-hide grid min-w-[1240px] gap-x-3 bg-[#F7F9FB] px-3 py-1.5 font-sans text-[10px] font-medium uppercase tracking-wider text-text-muted"
                   style={{ gridTemplateColumns: LIST_GRID }}
                 >
                   <span>Warna</span>
                   <span>Code roll</span>
                   <span className="text-right">Berat kotor (kg)</span>
+                  <span>Target cutting (pcs)</span>
                   <span className="text-right">Berat bersih (kg)</span>
                   <span className="text-right">Selisih</span>
                   <span className="text-right">Gramasi (gsm)</span>
@@ -808,8 +830,9 @@ export function ProductionCuttingTab({ vendorId }: { vendorId: string }) {
                 )}
                 {visibleLines.map((l) => {
                   const variance = rollVariance(l.roll, l.netKg);
+                  const target = lineTargets.get(l.id);
                   return (
-                    <div key={l.id} className="vp-line m-stack grid min-w-[1080px] items-center gap-x-3 border-t border-[#F1F4F7] px-3 py-1.5 font-sans text-xs text-[#31414F] max-md:gap-y-2 max-md:py-3" style={{ gridTemplateColumns: LIST_GRID }}>
+                    <div key={l.id} className="vp-line m-stack grid min-w-[1240px] items-center gap-x-3 border-t border-[#F1F4F7] px-3 py-1.5 font-sans text-xs text-[#31414F] max-md:gap-y-2 max-md:py-3" style={{ gridTemplateColumns: LIST_GRID }}>
                       <span data-label="Warna" className="font-medium">
                         {l.roll.warna}
                         {l.roll.isReplacement && <span className="ml-1.5 font-mono text-[10px] text-success-fg">(roll pengganti)</span>}
@@ -827,6 +850,29 @@ export function ProductionCuttingTab({ vendorId }: { vendorId: string }) {
                         <span data-label="Code roll" className="font-mono text-[11px]">{l.roll.codeRoll}</span>
                       )}
                       <span data-label="Berat kotor (kg)" className="text-right font-mono">{formatDecimal(l.roll.grossKg)}</span>
+                      <span
+                        data-label="Target cutting (pcs)"
+                        className="flex flex-col leading-tight"
+                        title={target?.info.applied ? "Target dihitung dari berat kotor (bruto) roll ini. Target awal = rencana PPIC untuk aduan ini." : "Target dari rencana aduan pola (roll ini tidak memakai target dari bruto)."}
+                      >
+                        {target ? (
+                          <>
+                            <span className="font-mono text-[12.5px] font-semibold text-[#31414F]">
+                              {target.info.totalBaru} pcs
+                              {target.info.applied && target.info.delta !== 0 && (
+                                <span className={"ml-1 text-[10.5px] font-medium " + (target.info.delta > 0 ? "text-success-fg" : "text-warning-fg")}>
+                                  ({target.info.delta > 0 ? "+" : ""}
+                                  {target.info.delta} dari {target.info.totalAwal})
+                                </span>
+                              )}
+                            </span>
+                            {target.sizesText && <span className="font-mono text-[10.5px] text-text-muted">{target.sizesText}</span>}
+                            {target.info.outOfRange && <span className="mt-0.5 w-fit rounded bg-warning-bg px-1.5 py-[1px] text-[10px] text-warning-fg">bruto di luar range, perlu dicek</span>}
+                          </>
+                        ) : (
+                          <span className="text-text-muted">—</span>
+                        )}
+                      </span>
                       <span data-label="Berat bersih (kg)" className="flex items-center justify-end">
                         <NumberInput value={l.netKg} decimals={2} emptyWhenZero placeholder="mis. 25,50" onChange={(v) => updateLine(l.id, { netKg: v })} className="input w-[100px] text-right" />
                       </span>
