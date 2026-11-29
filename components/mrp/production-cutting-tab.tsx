@@ -160,8 +160,8 @@ const SESSION_COLS_DEFAULT = ["warna", "roll", "resting", "durasi", "hasil"];
 // roll | Gramasi | Setting | Cutting | Hasil Aduan/Yield | Detail Size.
 const CUTTING_BATCH_COLUMNS = "minmax(150px,1fr) minmax(130px,0.8fr) minmax(90px,0.5fr) minmax(110px,0.7fr) minmax(150px,0.9fr) minmax(170px,1fr) minmax(230px,1.4fr)";
 
-// Kolom "List roll": Warna | Code roll | Berat kotor | Target cutting | Berat bersih | Selisih | Gramasi | Setting | Aksi.
-const LIST_GRID = "minmax(140px,1fr) minmax(130px,0.9fr) minmax(90px,0.6fr) minmax(150px,1fr) minmax(110px,0.7fr) minmax(130px,0.9fr) minmax(90px,0.6fr) minmax(120px,0.8fr) minmax(130px,0.8fr)";
+// Kolom "List roll": Roll (warna + code roll) | Berat kotor | Target cutting | Berat bersih (+ selisih) | Gramasi | Setting | Aksi.
+const LIST_GRID = "minmax(170px,1.2fr) minmax(110px,0.7fr) minmax(160px,1fr) minmax(140px,0.9fr) minmax(100px,0.6fr) minmax(140px,0.9fr) minmax(130px,0.8fr)";
 
 /** Nama pelaku unik dari beberapa roll (satu sesi resting bisa dikerjakan >1 orang), digabung " | " (ditampilkan sebagai daftar username oleh PicText); kosong = tampil "-". */
 function uniqueNames(xs: (string | undefined)[]): string | undefined {
@@ -812,15 +812,13 @@ export function ProductionCuttingTab({ vendorId }: { vendorId: string }) {
 
               <div className="mt-2 overflow-x-auto rounded-md border border-[#CFE0EF] bg-white max-md:mt-3 max-md:rounded-2xl max-md:border-[#E5E7EB]">
                 <div
-                  className="m-hide grid min-w-[1240px] gap-x-3 bg-[#F7F9FB] px-3 py-1.5 font-sans text-[10px] font-medium uppercase tracking-wider text-text-muted"
+                  className="m-hide grid min-w-[1000px] gap-x-4 bg-[#F7F9FB] px-4 py-2 font-sans text-[10px] font-medium uppercase tracking-wider text-text-muted"
                   style={{ gridTemplateColumns: LIST_GRID }}
                 >
-                  <span>Warna</span>
-                  <span>Code roll</span>
+                  <span>Roll</span>
                   <span className="text-right">Berat kotor (kg)</span>
-                  <span>Target cutting (pcs)</span>
+                  <span>Target cutting</span>
                   <span className="text-right">Berat bersih (kg)</span>
-                  <span className="text-right">Selisih</span>
                   <span className="text-right">Gramasi (gsm)</span>
                   <span>Setting</span>
                   <span className="text-right">Aksi</span>
@@ -832,65 +830,62 @@ export function ProductionCuttingTab({ vendorId }: { vendorId: string }) {
                   const variance = rollVariance(l.roll, l.netKg);
                   const target = lineTargets.get(l.id);
                   return (
-                    <div key={l.id} className="vp-line m-stack grid min-w-[1240px] items-center gap-x-3 border-t border-[#F1F4F7] px-3 py-1.5 font-sans text-xs text-[#31414F] max-md:gap-y-2 max-md:py-3" style={{ gridTemplateColumns: LIST_GRID }}>
-                      <span data-label="Warna" className="font-medium">
-                        {l.roll.warna}
-                        {l.roll.isReplacement && <span className="ml-1.5 font-mono text-[10px] text-success-fg">(roll pengganti)</span>}
-                      </span>
-                      {l.roll.isReplacement ? (
-                        <span data-label="Code roll" className="flex">
+                    <div key={l.id} className="vp-line m-stack grid min-w-[1000px] items-center gap-x-4 border-t border-[#F1F4F7] px-4 py-3 font-sans text-xs text-[#31414F] max-md:gap-y-2 max-md:py-3" style={{ gridTemplateColumns: LIST_GRID }}>
+                      <span data-label="Roll" className="flex min-w-0 flex-col gap-0.5">
+                        <span className="font-medium">
+                          {l.roll.warna}
+                          {l.roll.isReplacement && <span className="ml-1.5 font-mono text-[10px] text-success-fg">(roll pengganti)</span>}
+                        </span>
+                        {l.roll.isReplacement ? (
                           <input
                             value={l.codeRoll}
                             onChange={(e) => updateLine(l.id, { codeRoll: e.target.value })}
                             placeholder="Code roll pengganti"
                             className="w-full min-w-0 rounded-md border border-[#DDE4EB] px-1.5 py-1 font-mono text-[11px]"
                           />
-                        </span>
-                      ) : (
-                        <span data-label="Code roll" className="font-mono text-[11px]">{l.roll.codeRoll}</span>
-                      )}
+                        ) : (
+                          <span className="truncate font-mono text-[11px] text-text-muted">{l.roll.codeRoll}</span>
+                        )}
+                      </span>
                       <span data-label="Berat kotor (kg)" className="text-right font-mono">{formatDecimal(l.roll.grossKg)}</span>
                       <span
-                        data-label="Target cutting (pcs)"
-                        className="flex flex-col leading-tight"
-                        title={target?.info.applied ? "Target dihitung dari berat kotor (bruto) roll ini. Target awal = rencana PPIC untuk aduan ini." : "Target dari rencana aduan pola (roll ini tidak memakai target dari bruto)."}
+                        data-label="Target cutting"
+                        className="flex flex-col gap-0.5 leading-tight"
+                        title={target?.info.applied ? `Target dihitung dari berat kotor (bruto) roll ini. Target awal (rencana PPIC) = ${target.info.totalAwal} pcs.` : "Target dari rencana aduan pola (roll ini tidak memakai target dari bruto)."}
                       >
                         {target ? (
                           <>
-                            <span className="font-mono text-[12.5px] font-semibold text-[#31414F]">
-                              {target.info.totalBaru} pcs
+                            <span className="flex items-baseline gap-1.5">
+                              <span className="font-mono text-[15px] font-semibold text-[#1F2D3A]">{target.info.totalBaru}</span>
+                              <span className="text-[11px] text-text-muted">pcs</span>
                               {target.info.applied && target.info.delta !== 0 && (
-                                <span className={"ml-1 text-[10.5px] font-medium " + (target.info.delta > 0 ? "text-success-fg" : "text-warning-fg")}>
-                                  ({target.info.delta > 0 ? "+" : ""}
-                                  {target.info.delta} dari {target.info.totalAwal})
+                                <span className={"rounded px-1 py-[1px] font-mono text-[10.5px] font-medium " + (target.info.delta > 0 ? "bg-success-bg text-success-fg" : "bg-warning-bg text-warning-fg")}>
+                                  {target.info.delta > 0 ? "+" : "−"}
+                                  {Math.abs(target.info.delta)}
                                 </span>
                               )}
                             </span>
-                            {target.sizesText && <span className="font-mono text-[10.5px] text-text-muted">{target.sizesText}</span>}
-                            {target.info.outOfRange && <span className="mt-0.5 w-fit rounded bg-warning-bg px-1.5 py-[1px] text-[10px] text-warning-fg">bruto di luar range, perlu dicek</span>}
+                            {target.sizesText && <span className="font-mono text-[11px] text-text-muted">{target.sizesText}</span>}
+                            {target.info.outOfRange && <span className="w-fit rounded bg-warning-bg px-1.5 py-[1px] text-[10px] text-warning-fg">bruto di luar range, perlu dicek</span>}
                           </>
                         ) : (
                           <span className="text-text-muted">—</span>
                         )}
                       </span>
-                      <span data-label="Berat bersih (kg)" className="flex items-center justify-end">
-                        <NumberInput value={l.netKg} decimals={2} emptyWhenZero placeholder="mis. 25,50" onChange={(v) => updateLine(l.id, { netKg: v })} className="input w-[100px] text-right" />
-                      </span>
-                      <span data-label="Selisih" className={"text-right font-mono text-[11px] " + (variance.claimable ? "text-danger-fg" : variance.withinTolerance ? "text-success-fg" : "text-warning-fg")}>
-                        {l.netKg > 0 ? (
-                          <>
-                            {variance.diff >= 0 ? "+" : ""}
+                      <span data-label="Berat bersih (kg)" className="flex flex-col items-end gap-1">
+                        <NumberInput value={l.netKg} decimals={2} emptyWhenZero placeholder="mis. 25,50" onChange={(v) => updateLine(l.id, { netKg: v })} className="input w-[110px] text-right" />
+                        {l.netKg > 0 && (
+                          <span className={"font-mono text-[11px] " + (variance.claimable ? "text-danger-fg" : variance.withinTolerance ? "text-success-fg" : "text-warning-fg")}>
+                            selisih {variance.diff >= 0 ? "+" : ""}
                             {formatDecimal(variance.diff)} ({variance.pct.toFixed(1)}%)
-                          </>
-                        ) : (
-                          "—"
+                          </span>
                         )}
                       </span>
                       <span data-label="Gramasi (gsm)" className="flex items-center justify-end">
-                        <NumberInput value={l.gramasi} onChange={(v) => updateLine(l.id, { gramasi: v })} decimals={2} commaOnly emptyWhenZero placeholder="mis. 180" className="input w-[80px] text-right" />
+                        <NumberInput value={l.gramasi} onChange={(v) => updateLine(l.id, { gramasi: v })} decimals={2} commaOnly emptyWhenZero placeholder="mis. 180" className="input w-[90px] text-right" />
                       </span>
                       <span data-label="Setting" className="flex">
-                        <input value={l.setting} onChange={(e) => updateLine(l.id, { setting: e.target.value })} placeholder="Setting" className="w-full min-w-0 rounded-md border border-[#DDE4EB] px-1.5 py-1 text-[11.5px]" />
+                        <input value={l.setting} onChange={(e) => updateLine(l.id, { setting: e.target.value })} placeholder="Setting" className="w-full min-w-0 rounded-md border border-[#DDE4EB] px-2 py-1.5 text-[11.5px]" />
                       </span>
                       <span className="flex justify-end gap-1.5">
                         {!l.roll.isSynthetic && (
