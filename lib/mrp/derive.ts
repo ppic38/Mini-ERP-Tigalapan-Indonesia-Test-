@@ -2383,17 +2383,37 @@ export function startedRollsForAduan(aduanRowId: string, batches: ProductionBatc
   return batches.filter((b) => b.aduanRowId === aduanRowId).reduce((s, b) => s + b.qtyRoll, 0);
 }
 
-/** Alokasi jumlah roll TERSEDIA (sudah ditimbang & dalam toleransi, punya code roll, belum
- *  dipakai batch) ke SEMUA baris aduan pola satu MRP sekaligus — BUKAN dihitung independen per
- *  baris seperti dulu (`availableRollsForAduanRow`). Baris aduan dengan warna+lengan yang sama
- *  (mis. beberapa "kode" pola berbeda tapi warnanya sama) berbagi SATU pool roll fisik yang sama
- *  — roll belum "milik" kode tertentu sampai benar-benar dipilih & di-Resting. Kalau tiap baris
- *  dihitung independen (masing-masing dibatasi ke ANGKA POOL PENUH), jumlah gabungan lintas baris
- *  bisa lebih besar dari roll yang benar-benar ada di pool — terutama begitu pool berkurang (mis.
- *  1 roll terkunci klaim selisih berat, lihat pendingWeighRolls/materialClaimsList): tanpa fix
- *  ini, 3 baris dengan qtyRoll 1/2/1 dari pool 3 roll bisa sama-sama tampil "tersedia" penuh dan
- *  jumlahnya 4, bukan 3. Sekarang pool dialokasikan BERURUTAN sesuai urutan baris (array order),
- *  jadi total gabungan selalu pas dengan roll yang benar-benar ada. */
+/** Kolam roll fisik yang MASIH BEBAS per vendor + warna + lengan satu MRP (kunci "vendor|warna|lengan"): roll yang sudah diterima di Good Receive
+ *  (semua invoice MRP itu), punya code roll, tidak terkunci klaim, dikurangi roll yang sudah di-Resting ke kode aduan mana pun. */
+export function restingRollPoolByColor(
+  aduanRows: AduanPolaRow[],
+  invoices: RawMaterialInvoice[],
+  batches: ProductionBatch[],
+  mrpId: string,
+  lockedKeys: Set<string> = new Set(),
+  maklonPOs?: MaklonPO[]
+): Map<string, number> {
+  const pool = new Map<string, number>();
+  for (const row of aduanRows) {
+    const colorKey = row.vendor + "|" + row.warna + "|" + row.lengan;
+    if (pool.has(colorKey)) continue;
+    const colorStarted = !maklonPOs || colorProductionStarted(mrpId, row.vendor, row.warna, row.lengan, maklonPOs);
+    const received = colorStarted ? receivedRollCountWithCodeForColor(mrpId, row.vendor, row.warna, row.lengan, invoices, lockedKeys) : 0;
+    const sameColorRows = aduanRows.filter((a) => a.vendor === row.vendor && a.warna === row.warna && a.lengan === row.lengan);
+    const startedForColor = sameColorRows.reduce((sum, r) => sum + startedRollsForAduan(r.id, batches), 0);
+    pool.set(colorKey, Math.max(0, received - startedForColor));
+  }
+  return pool;
+}
+
+/** Jatah roll yang BISA di-Resting sekarang untuk tiap baris aduan pola = yang lebih kecil antara sisa kebutuhan baris itu (roll aduan - yang sudah di-Resting)
+ *  dan kolam roll fisik bebas warna+lengan itu. Dihitung INDEPENDEN per baris, TIDAK bergantung urutan baris (revisi 2026-11-29, owner): roll belum "milik"
+ *  kode aduan mana pun sampai benar-benar dipilih dan di-Resting, jadi vendor bebas memprioritaskan kode aduan yang mana (mis. 6 roll datang untuk aduan
+ *  S-2XL 6 roll dan M-L 3 roll: M-L boleh di-Resting 3 roll lebih dulu dan S-2XL 3 roll, sisanya menunggu invoice berikutnya).
+ *  Konsekuensi: jumlah jatah antar baris satu warna bisa melebihi kolam fisik (angka ini bukan alokasi). Yang menjaga data tetap utuh: (1) satu roll hanya bisa di-Resting
+ *  SEKALI (code roll unik) dan langsung terkunci ke kode aduan pemakainya (ProductionBatch.aduanRowId), (2) tiap Resting mengurangi kolam sehingga jatah baris
+ *  lain dihitung ulang, (3) jumlah roll tiap baris dibatasi jatahnya di layar dan di server (startProductionBatchesImpl). Untuk jumlah gabungan per warna pakai
+ *  restingRollPoolByColor (bukan menjumlahkan angka ini). */
 export function availableRollsByAduanRow(
   aduanRows: AduanPolaRow[],
   invoices: RawMaterialInvoice[],
@@ -2402,22 +2422,11 @@ export function availableRollsByAduanRow(
   lockedKeys: Set<string> = new Set(),
   maklonPOs?: MaklonPO[]
 ): Record<string, number> {
-  const poolByColor = new Map<string, number>();
+  const pool = restingRollPoolByColor(aduanRows, invoices, batches, mrpId, lockedKeys, maklonPOs);
   const out: Record<string, number> = {};
   for (const row of aduanRows) {
-    const colorKey = row.vendor + "|" + row.warna + "|" + row.lengan;
-    if (!poolByColor.has(colorKey)) {
-      const colorStarted = !maklonPOs || colorProductionStarted(mrpId, row.vendor, row.warna, row.lengan, maklonPOs);
-      const received = colorStarted ? receivedRollCountWithCodeForColor(mrpId, row.vendor, row.warna, row.lengan, invoices, lockedKeys) : 0;
-      const sameColorRows = aduanRows.filter((a) => a.vendor === row.vendor && a.warna === row.warna && a.lengan === row.lengan);
-      const startedForColor = sameColorRows.reduce((s, r) => s + startedRollsForAduan(r.id, batches), 0);
-      poolByColor.set(colorKey, Math.max(0, received - startedForColor));
-    }
     const remainingForRow = Math.max(0, row.qtyRoll - startedRollsForAduan(row.id, batches));
-    const poolLeft = poolByColor.get(colorKey)!;
-    const claimed = Math.min(remainingForRow, poolLeft);
-    out[row.id] = claimed;
-    poolByColor.set(colorKey, poolLeft - claimed);
+    out[row.id] = Math.min(remainingForRow, pool.get(row.vendor + "|" + row.warna + "|" + row.lengan) ?? 0);
   }
   return out;
 }

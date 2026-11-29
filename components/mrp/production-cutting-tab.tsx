@@ -18,6 +18,7 @@ import { useVendorAuthStore } from "@/lib/mrp/vendor-auth-store";
 import { alertDialog } from "@/components/ui/confirm-dialog";
 import {
   availableRollsByAduanRow,
+  restingRollPoolByColor,
   startedRollsForAduan,
   formatDateTime,
   formatDecimal,
@@ -364,9 +365,11 @@ export function ProductionCuttingTab({ vendorId }: { vendorId: string }) {
     }
   }
 
-  // Dihitung SEKALIGUS untuk semua baris (bukan per-baris independen) -- baris dengan warna+lengan
-  // sama berbagi satu pool roll fisik, lihat catatan di availableRollsByAduanRow.
+  // Jatah tiap baris = min(sisa kebutuhan baris, kolam roll bebas warna+lengan itu), TIDAK bergantung urutan baris (vendor bebas memprioritaskan kode
+  // aduan); baris dengan warna+lengan sama berbagi satu kolam roll fisik, lihat catatan di availableRollsByAduanRow. Jumlah gabungan per warna/lengan
+  // diambil dari kolam (rollPoolByColor), bukan dengan menjumlahkan jatah antar baris.
   const availableByRow = selectedMrpId ? availableRollsByAduanRow(aduanRows, invoices, productionBatches, selectedMrpId, lockedKeys, maklonPOs) : {};
+  const rollPoolByColor = selectedMrpId ? restingRollPoolByColor(aduanRows, invoices, productionBatches, selectedMrpId, lockedKeys, maklonPOs) : new Map<string, number>();
   const groups = new Map<string, AduanGroup>();
   for (const row of aduanRows) {
     const available = availableByRow[row.id] ?? 0;
@@ -706,10 +709,27 @@ export function ProductionCuttingTab({ vendorId }: { vendorId: string }) {
   const lenganWithAduan = (["PENDEK", "PANJANG"] as const).filter((l) => groupList.some((g) => g.lengan === l));
   const activeLengan = lenganWithAduan.includes(aduanLengan) ? aduanLengan : lenganWithAduan[0];
   const visibleLengan = activeLengan ? [activeLengan] : [];
+  // Per warna + lengan: kolam roll bebas vs total sisa kebutuhan semua kode aduan warna itu. Jatah antar kode aduan tidak saling mengurangi, jadi jumlah
+  // yang benar-benar siap di-Resting per warna = min(kolam, total kebutuhan), bukan jumlah jatah per baris.
+  const colorNeeds = (len: "PENDEK" | "PANJANG") => {
+    const byColor = new Map<string, { warna: string; pool: number; need: number; rows: number }>();
+    for (const g of groupList) {
+      if (g.lengan !== len) continue;
+      for (const r of g.rows) {
+        const k = r.vendor + "|" + r.warna + "|" + r.lengan;
+        const e = byColor.get(k) ?? { warna: r.warna, pool: rollPoolByColor.get(k) ?? 0, need: 0, rows: 0 };
+        const remaining = Math.max(0, r.qtyRoll - startedRollsForAduan(r.id, productionBatches));
+        e.need += remaining;
+        if (remaining > 0) e.rows += 1;
+        byColor.set(k, e);
+      }
+    }
+    return Array.from(byColor.values());
+  };
   const lenganTabsAduan = lenganWithAduan.map((l) => ({
     key: l,
     label: l === "PENDEK" ? "Lengan Pendek" : "Lengan Panjang",
-    badge: groupList.filter((g) => g.lengan === l).reduce((sum, g) => sum + g.totalAvailable, 0),
+    badge: colorNeeds(l).reduce((sum, c) => sum + Math.min(c.pool, c.need), 0),
   }));
   // Tabel "Input Resting dan Cutting" KOSONG sampai MRP dipilih.
   const scopedSessions = selectedMrpId ? sessionGroups.filter((g) => g.mrpId === selectedMrpId) : [];
@@ -744,11 +764,16 @@ export function ProductionCuttingTab({ vendorId }: { vendorId: string }) {
         const w = map.get(r.warna) ?? { warna: r.warna, total: 0, started: 0, available: 0, missing: 0, needs: [] };
         w.total += r.qtyRoll;
         w.started += started;
-        w.available += r.available;
-        w.missing += missing;
         w.needs.push({ key: g.kode + "|" + g.lengan, kode: g.kode, total: r.qtyRoll, started, available: r.available, missing });
         map.set(r.warna, w);
       }
+    }
+    // Jumlah per warna dari kolam roll bebas (jatah antar kode aduan tidak saling mengurangi, jadi tidak boleh dijumlah).
+    for (const w of map.values()) {
+      const need = w.needs.reduce((sum, n) => sum + Math.max(0, n.total - n.started), 0);
+      const pool = colorNeeds(len).find((c) => c.warna === w.warna)?.pool ?? 0;
+      w.available = Math.min(pool, need);
+      w.missing = Math.max(0, need - pool);
     }
     return Array.from(map.values()).sort((a, b) => a.warna.localeCompare(b.warna, "id-ID"));
   };
@@ -1117,8 +1142,23 @@ export function ProductionCuttingTab({ vendorId }: { vendorId: string }) {
           )}
           {visibleLengan.map((len) => {
             const gl = groupList.filter((g) => g.lengan === len);
+            // Roll dipakai bersama semua kode aduan satu warna: kalau roll yang sudah ada kurang dari total kebutuhan beberapa kode aduan, jelaskan supaya
+            // vendor memilih kode aduan yang diprioritaskan (jatah per kode tidak saling mengurangi, lihat availableRollsByAduanRow).
+            const sharedShort = colorNeeds(len).filter((c) => c.rows >= 2 && c.pool > 0 && c.need > c.pool);
             return (
               <div key={len} className="border-b border-[#CFE0EF] last:border-b-0">
+                {sharedShort.length > 0 && (
+                  <div className="border-b border-[#F0DFC2] bg-warning-bg px-4 py-2 font-sans text-[11px] leading-[1.5] text-warning-fg">
+                    Roll dipakai bersama semua kode aduan satu warna, jadi pilih kode aduan yang diprioritaskan:{" "}
+                    {sharedShort.map((c, i) => (
+                      <span key={c.warna}>
+                        {i > 0 && "; "}
+                        <b>{c.warna}</b> {c.pool} roll siap untuk kebutuhan {c.need} roll ({c.need - c.pool} roll belum diterima)
+                      </span>
+                    ))}
+                    .
+                  </div>
+                )}
                 {aduanView === "WARNA" ? (
                   (() => {
                     const wt = warnaTableFor(len);

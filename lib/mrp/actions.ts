@@ -4703,6 +4703,26 @@ async function startProductionBatchesImpl(input: {
       throw new Error(`Roll ${used.map((u) => u.code_roll).join(", ")} sudah di-resting (kemungkinan oleh anggota tim lain barusan). Data terbaru sudah dimuat -- pilih roll lain.`);
     }
   }
+  // Jatah roll per baris aduan (2026-11-29, owner: "saling mengunci supaya tidak ada miss data"): roll belum terikat ke kode aduan mana pun sampai di-Resting,
+  // lalu terkunci ke kode itu. Jumlah roll yang sudah di-Resting ke satu baris aduan + yang baru masuk tidak boleh melebihi jumlah roll baris itu di Aduan Pola.
+  // Dicek SEBELUM ada batch yang dibuat. Sebelumnya batas ini hanya dijaga di layar.
+  const quotaRowIds = Array.from(new Set(input.lines.map((l) => l.aduanRowId)));
+  if (quotaRowIds.length > 0) {
+    const [{ data: quotaRows }, { data: quotaUsed }] = await Promise.all([
+      db.from("aduan_pola_rows").select("id,kode,warna,qty_roll").in("id", quotaRowIds),
+      db.from("production_batches").select("aduan_row_id,qty_roll").in("aduan_row_id", quotaRowIds),
+    ]);
+    for (const q of quotaRows ?? []) {
+      const quota = Math.ceil(Number(q.qty_roll) || 0);
+      const used = (quotaUsed ?? []).filter((b) => b.aduan_row_id === q.id).reduce((s, b) => s + (Number(b.qty_roll) || 0), 0);
+      const adding = input.lines.filter((l) => l.aduanRowId === q.id).length;
+      if (used + adding > quota) {
+        throw new Error(
+          `Jatah roll aduan ${q.kode} (${q.warna}) hanya ${quota} roll: sudah di-resting ${used}, tidak bisa menambah ${adding} roll lagi. Muat ulang halaman, lalu pilih kode aduan lain atau kurangi jumlah roll.`
+        );
+      }
+    }
+  }
   const rollbackCreated = async () => {
     if (created.length > 0) await db.from("production_batches").delete().in("id", created.map((c) => c.id));
   };
