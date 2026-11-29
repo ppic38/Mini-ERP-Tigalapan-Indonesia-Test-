@@ -1098,7 +1098,21 @@ export function buildRasioRollRows(po: MaklonPO, mrpDetails: MrpDetail[], data: 
             row.catatan = "Perkiraan: satu-satunya aduan untuk warna·lengan ini, dipastikan saat Resting";
           } else if (cands.length > 1) {
             row.kodeAduan = cands.map((a) => a.kode).join(" / ");
-            row.catatan = "Belum dipasang: ada " + cands.length + " aduan untuk warna·lengan ini, dipilih saat Resting";
+            // Aduan belum pasti, tetapi kalau semua aduan kandidat punya pcs per roll yang sama, total target roll ini tetap pasti
+            // (target dari bruto hanya bergantung pada bruto dan lengan); hanya pembagian per size yang menunggu aduan dipilih saat Resting.
+            const infos = cands.map((a) => estimateRollTarget(a, c.lengan, gross, kategoriOf(a)));
+            const sameTotal = infos.every((i) => i.totalAwal === infos[0].totalAwal && i.totalBaru === infos[0].totalBaru && i.applied === infos[0].applied);
+            // Target per size untuk SETIAP aduan kandidat, supaya vendor sudah memegang angkanya apa pun aduan yang dipilih saat Resting.
+            row.rincianSize = cands.map((a, k) => a.kode + " → " + sizesText(infos[k].baru) + (sameTotal ? "" : " (" + infos[k].totalBaru + ")")).join("   |   ");
+            row.outOfRange = infos.some((i) => i.outOfRange);
+            if (sameTotal && infos[0].totalAwal > 0) {
+              row.targetAwal = infos[0].totalAwal;
+              row.targetBaru = infos[0].totalBaru;
+              row.dariBruto = infos[0].applied;
+              row.catatan = "Perkiraan: ada " + cands.length + " aduan untuk warna·lengan ini; total target roll ini sama untuk semua, per size ikut aduan yang dipilih saat Resting";
+            } else {
+              row.catatan = "Perkiraan: ada " + cands.length + " aduan dengan pcs per roll berbeda; target mengikuti aduan yang dipilih saat Resting";
+            }
           } else {
             row.catatan = "Tidak ada aduan pola untuk warna·lengan ini";
           }
@@ -1121,7 +1135,7 @@ export function buildRasioRollRows(po: MaklonPO, mrpDetails: MrpDetail[], data: 
 function rollSheet(ws: Worksheet, po: MaklonPO, rows: RasioRollRow[], parts: MaklonPO[]) {
   const vendorName = VENDOR_PRODUKSI[po.vendorProduksi]?.name ?? po.vendorProduksi;
   const HEAD = ["NO", "WARNA", "LENGAN", "INVOICE SUPPLIER", "CODE ROLL", "BRUTO (KG)", "NETTO (KG)", "STATUS TERIMA", "TGL TERIMA", "STATUS PRODUKSI", "KODE ADUAN", "TARGET AWAL (PCS)", "TARGET BARU (BRUTO)", "SELISIH", "RINCIAN TARGET PER SIZE", "HASIL CUTTING", "YIELD", "CATATAN"];
-  [5, 22, 10, 18, 16, 11, 11, 16, 13, 16, 14, 13, 14, 10, 26, 12, 9, 52].forEach((w, i) => (ws.getColumn(i + 1).width = w));
+  [5, 22, 10, 18, 16, 11, 11, 16, 13, 16, 20, 13, 14, 10, 46, 12, 9, 52].forEach((w, i) => (ws.getColumn(i + 1).width = w));
   ws.views = [{ showGridLines: false, state: "frozen", xSplit: 0, ySplit: 5, topLeftCell: "A6", activeCell: "A6" }];
   ws.pageSetup = { paperSize: 9, orientation: "landscape", fitToPage: true, fitToWidth: 1, fitToHeight: 0 };
 
@@ -1142,7 +1156,7 @@ function rollSheet(ws: Worksheet, po: MaklonPO, rows: RasioRollRow[], parts: Mak
   ws.mergeCells(4, 1, 4, 14);
   const note = ws.getCell(4, 1);
   note.value =
-    "Target baru dihitung dari BRUTO roll (saat ini hanya COMBED 24S; kategori lain = target awal). Roll yang belum di-Resting belum terikat ke aduan pola, jadi kode aduan dan target-nya perkiraan (dipastikan saat Resting).";
+    "Target baru dihitung dari BRUTO roll (saat ini hanya COMBED 24S; kategori lain = target awal). Roll yang belum di-Resting belum terikat ke satu aduan pola, jadi target per size ditulis untuk SETIAP aduan kandidat (pakai yang sesuai aduan yang dipilih saat Resting; bruto roll tetap acuan targetnya).";
   note.font = { name: FONT, size: 9.5, italic: true, color: { argb: GRAY } };
 
   HEAD.forEach((h, i) => {
@@ -1165,7 +1179,7 @@ function rollSheet(ws: Worksheet, po: MaklonPO, rows: RasioRollRow[], parts: Mak
     const c = ws.getCell(r, col);
     c.value = v === null ? "" : v;
     c.font = { name: FONT, size: 10, bold: o.bold ?? false, italic: o.italic ?? false, color: { argb: o.color ?? INK } };
-    c.alignment = { vertical: "middle", horizontal: o.align ?? "left", wrapText: col === 18 };
+    c.alignment = { vertical: "middle", horizontal: o.align ?? "left", wrapText: col === 11 || col === 15 || col === 18 };
     c.border = BORDER;
     if (o.fmt) c.numFmt = o.fmt;
     if (o.fill) c.fill = { type: "pattern", pattern: "solid", fgColor: { argb: o.fill } };
