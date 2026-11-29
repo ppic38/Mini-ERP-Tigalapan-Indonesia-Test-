@@ -936,7 +936,7 @@ function aduanSheet(ws: Worksheet, po: MaklonPO, mrpDetails: MrpDetail[], parts:
     put(r, 2, a.warna);
     put(r, 3, a.lengan === "PENDEK" ? "Pendek" : "Panjang", { align: "center" });
     put(r, 4, a.kode, { align: "center" });
-    put(r, 5, a.qtyRoll, { align: "right", fmt: "#,##0.##" });
+    put(r, 5, a.qtyRoll, { align: "right", fmt: "General" });
     if (multi) {
       const pi = poPartIndexOfGroup(detail, parts, a.lenganGroupId);
       const c = put(r, 6, poPartLabel(parts, pi), { align: "center", bold: pi > 0 });
@@ -947,12 +947,12 @@ function aduanSheet(ws: Worksheet, po: MaklonPO, mrpDetails: MrpDetail[], parts:
       const q = a.sizes.filter((x) => x.size === sz).reduce((s, x) => s + x.qty, 0);
       put(r, fixed + 1 + i, q || "", { align: "right", fmt: "#,##0" });
       // Rasio per roll = qty size / jumlah roll Aduan Pola itu (pola yang sama dipotong tiap roll).
-      put(r, perRollStart + i, q && a.qtyRoll > 0 ? q / a.qtyRoll : "", { align: "right", fmt: "0.##" });
+      put(r, perRollStart + i, q && a.qtyRoll > 0 ? q / a.qtyRoll : "", { align: "right", fmt: "#,##0" });
     });
     const first = ws.getCell(r, fixed + 1).address.replace(/\d+/, "");
     const lastSz = ws.getCell(r, fixed + nSize).address.replace(/\d+/, "");
     put(r, totalCol, nSize > 0 ? { formula: `SUM(${first}${r}:${lastSz}${r})`, result: total } : total, { align: "right", fmt: "#,##0", bold: true });
-    put(r, lastCol, a.qtyRoll > 0 ? total / a.qtyRoll : "", { align: "right", fmt: "0.##", bold: true });
+    put(r, lastCol, a.qtyRoll > 0 ? total / a.qtyRoll : "", { align: "right", fmt: "#,##0", bold: true });
     if (rollData) {
       const grp = (detail?.lenganGroups ?? []).find((g) => g.id === a.lenganGroupId);
       const planRolls = rows.filter((x) => x.warna === a.warna && x.lengan === a.lengan).reduce((s, x) => s + x.qtyRoll, 0);
@@ -963,15 +963,20 @@ function aduanSheet(ws: Worksheet, po: MaklonPO, mrpDetails: MrpDetail[], parts:
       const mark = (col: number) => {
         if (applied) ws.getCell(r, col).fill = { type: "pattern", pattern: "solid", fgColor: { argb: "FFE2EFDA" } };
       };
-      put(r, brutoStart, applied ? avg(grosses) : "", { align: "right", fmt: "0.00" });
+      // Target per roll dari bruto RATA-RATA, selalu bilangan bulat (rumus tabel yang sama dengan target per roll, lalu dibagi ke size
+      // menurut rasio aduan). Dulu merata-ratakan target tiap roll sehingga muncul pecahan (97,11). Target tiap roll yang sebenarnya ada di sheet Roll.
+      const avgGross = applied ? avg(grosses) : null;
+      const repTotal = avgGross !== null ? brutoTargetTotal(a.lengan, avgGross) : null;
+      const repSizes = repTotal !== null ? distributeByWeights(a.sizes.map((s) => ({ size: s.size, w: s.qty })), repTotal) : null;
+      put(r, brutoStart, avgGross !== null ? avgGross : "", { align: "right", fmt: "0.00" });
       mark(brutoStart);
       sizes.forEach((sz, i) => {
         const q = a.sizes.filter((x) => x.size === sz).reduce((s, x) => s + x.qty, 0);
-        const v = applied ? avg(infos.map((x) => x.baru[sz] ?? 0)) : q && a.qtyRoll > 0 ? q / a.qtyRoll : "";
-        put(r, brutoStart + 1 + i, v === 0 ? "" : v, { align: "right", fmt: "0.##" });
+        const v = applied ? (repSizes ? repSizes[sz] ?? 0 : Math.round(avg(infos.map((x) => x.baru[sz] ?? 0)))) : q && a.qtyRoll > 0 ? Math.round(q / a.qtyRoll) : "";
+        put(r, brutoStart + 1 + i, v === 0 ? "" : v, { align: "right", fmt: "#,##0" });
         mark(brutoStart + 1 + i);
       });
-      put(r, brutoLast, applied ? avg(infos.map((x) => x.totalBaru)) : a.qtyRoll > 0 ? total / a.qtyRoll : "", { align: "right", fmt: "0.##", bold: true });
+      put(r, brutoLast, applied ? repTotal ?? Math.round(avg(infos.map((x) => x.totalBaru))) : a.qtyRoll > 0 ? Math.round(total / a.qtyRoll) : "", { align: "right", fmt: "#,##0", bold: true });
       mark(brutoLast);
     }
     r++;
@@ -992,7 +997,7 @@ function aduanSheet(ws: Worksheet, po: MaklonPO, mrpDetails: MrpDetail[], parts:
   const sumCol = (c: number, fmt: string, result: number) =>
     put(r, c, { formula: `SUM(${colLetter(c)}6:${colLetter(c)}${r - 1})`, result }, { align: "right", fmt, bold: true });
   const sizeTotal = (sz: string) => ordered.reduce((s, a) => s + a.sizes.filter((x) => x.size === sz).reduce((q, x) => q + x.qty, 0), 0);
-  sumCol(5, "#,##0.##", ordered.reduce((s, a) => s + a.qtyRoll, 0));
+  sumCol(5, "General", ordered.reduce((s, a) => s + a.qtyRoll, 0));
   sizes.forEach((sz, i) => sumCol(fixed + 1 + i, "#,##0", sizeTotal(sz)));
   sumCol(totalCol, "#,##0", sizes.reduce((s, sz) => s + sizeTotal(sz), 0));
   for (let c = perRollStart; c <= (rollData ? brutoLast : lastCol); c++) put(r, c, "", {});
