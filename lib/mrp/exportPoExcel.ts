@@ -1043,6 +1043,7 @@ export function buildRasioRollRows(po: MaklonPO, mrpDetails: MrpDetail[], data: 
       .map(([s, q]) => s + " " + q)
       .join(" · ");
   const out: RasioRollRow[] = [];
+  const pending = new Map<RasioRollRow, { cands: AduanPolaRow[]; gross: number; lengan: string; applyInfo: (info: ReturnType<typeof estimateRollTarget>) => void }>();
   for (const inv of data.invoices) {
     if (inv.mrpId !== po.mrpId || inv.destinationVendor !== po.vendorProduksi) continue;
     for (const c of inv.colorEntries) {
@@ -1102,38 +1103,57 @@ export function buildRasioRollRows(po: MaklonPO, mrpDetails: MrpDetail[], data: 
             applyInfo(estimateRollTarget(cands[0], c.lengan, gross, kategoriOf(cands[0])));
             row.catatan = "Perkiraan: satu-satunya aduan untuk warna·lengan ini, dipastikan saat Resting";
           } else if (cands.length > 1) {
-            row.kodeAduan = cands.map((a) => a.kode).join(" / ");
-            // Aduan belum pasti, tetapi kalau semua aduan kandidat punya pcs per roll yang sama, total target roll ini tetap pasti
-            // (target dari bruto hanya bergantung pada bruto dan lengan); hanya pembagian per size yang menunggu aduan dipilih saat Resting.
-            const infos = cands.map((a) => estimateRollTarget(a, c.lengan, gross, kategoriOf(a)));
-            const sameTotal = infos.every((i) => i.totalAwal === infos[0].totalAwal && i.totalBaru === infos[0].totalBaru && i.applied === infos[0].applied);
-            // Target per size untuk SETIAP aduan kandidat, supaya vendor sudah memegang angkanya apa pun aduan yang dipilih saat Resting.
-            row.rincianSize = cands.map((a, k) => a.kode + " → " + sizesText(infos[k].baru) + (sameTotal ? "" : " (" + infos[k].totalBaru + ")")).join("   |   ");
-            row.outOfRange = infos.some((i) => i.outOfRange);
-            if (sameTotal && infos[0].totalAwal > 0) {
-              row.targetAwal = infos[0].totalAwal;
-              row.targetBaru = infos[0].totalBaru;
-              row.dariBruto = infos[0].applied;
-              row.catatan = "Perkiraan: ada " + cands.length + " aduan untuk warna·lengan ini; total target roll ini sama untuk semua, per size ikut aduan yang dipilih saat Resting";
-            } else {
-              row.catatan = "Perkiraan: ada " + cands.length + " aduan dengan pcs per roll berbeda; target mengikuti aduan yang dipilih saat Resting";
-            }
+            // Roll ini belum terikat ke aduan: dialokasikan satu per satu setelah semua baris terurut (lihat di bawah).
+            pending.set(row, { cands: [...cands].sort((x, y) => x.kode.localeCompare(y.kode)), gross, lengan: c.lengan, applyInfo });
           } else {
             row.catatan = "Tidak ada aduan pola untuk warna·lengan ini";
           }
         }
-        if (row.outOfRange) row.catatan += ". Bruto di luar range tabel, perlu dicek";
         out.push(row);
       });
     }
   }
-  return out.sort(
+  out.sort(
     (a, b) =>
       compareWarna(a.warna, b.warna) ||
       (a.lengan === b.lengan ? 0 : a.lengan === "PENDEK" ? -1 : 1) ||
       a.invoiceNo.localeCompare(b.invoiceNo, "id", { numeric: true }) ||
       a.codeRoll.localeCompare(b.codeRoll, "id", { numeric: true })
   );
+
+  // Alokasi roll ke aduan: satu roll satu aduan. Jatah tiap aduan = jumlah roll di Aduan Pola dikurangi roll yang sudah di-Resting ke aduan itu;
+  // roll yang belum di-Resting dibagikan berurutan (urutan kode aduan, roll menurut invoice). Ini RENCANA: saat Resting vendor memilih aduannya
+  // sendiri, dan target roll itu mengikuti aduan yang dipilih.
+  const remaining = new Map<string, number>();
+  const placed = new Map<string, number>();
+  for (const a of aduanRows) {
+    if (a.vendor !== po.vendorProduksi) continue;
+    const used = data.batches.filter((b) => b.mrpId === po.mrpId && b.vendorProduksi === po.vendorProduksi && b.aduanRowId === a.id).reduce((s, b) => s + b.qtyRoll, 0);
+    remaining.set(a.id, Math.ceil(a.qtyRoll) - used);
+    placed.set(a.id, used);
+  }
+  for (const row of out) {
+    const p = pending.get(row);
+    if (!p) continue;
+    const target = p.cands.find((a) => (remaining.get(a.id) ?? 0) > 0);
+    if (target) {
+      remaining.set(target.id, (remaining.get(target.id) ?? 0) - 1);
+      const n = (placed.get(target.id) ?? 0) + 1;
+      placed.set(target.id, n);
+      row.kodeAduan = target.kode;
+      p.applyInfo(estimateRollTarget(target, p.lengan, p.gross, kategoriOf(target)));
+      row.catatan = `Rencana alokasi: roll ke-${n} dari ${Math.ceil(target.qtyRoll)} untuk aduan ${target.kode}; dipastikan saat Resting`;
+      continue;
+    }
+    // Roll melebihi jatah semua aduan (roll di invoice lebih banyak dari rencana): tampilkan target tiap aduan kandidat.
+    row.kodeAduan = p.cands.map((a) => a.kode).join(" / ");
+    const infos = p.cands.map((a) => estimateRollTarget(a, p.lengan, p.gross, kategoriOf(a)));
+    row.rincianSize = p.cands.map((a, k) => a.kode + " → " + sizesText(infos[k].baru)).join("   |   ");
+    row.outOfRange = infos.some((i) => i.outOfRange);
+    row.catatan = "Melebihi jumlah roll di Aduan Pola (" + p.cands.length + " aduan sudah penuh); target mengikuti aduan yang dipilih saat Resting";
+  }
+  for (const row of out) if (row.outOfRange) row.catatan += ". Bruto di luar range tabel, perlu dicek";
+  return out;
 }
 
 /** Sheet "Roll": status terima, bruto, aduan, dan target per roll. Target baru = dari bruto (khusus kategori yang memakai bruto, lihat rollTarget.ts); target awal = acuan PPIC. */
@@ -1161,7 +1181,7 @@ function rollSheet(ws: Worksheet, po: MaklonPO, rows: RasioRollRow[], parts: Mak
   ws.mergeCells(4, 1, 4, 14);
   const note = ws.getCell(4, 1);
   note.value =
-    "Target baru dihitung dari BRUTO roll (saat ini hanya COMBED 24S; kategori lain = target awal). Roll yang belum di-Resting belum terikat ke satu aduan pola, jadi target per size ditulis untuk SETIAP aduan kandidat (pakai yang sesuai aduan yang dipilih saat Resting; bruto roll tetap acuan targetnya).";
+    "Target baru dihitung dari BRUTO roll (saat ini hanya COMBED 24S; kategori lain = target awal). Roll yang belum di-Resting dialokasikan satu roll satu aduan sesuai jumlah roll tiap aduan (rencana, urut kode aduan); target per size mengikuti aduan itu dan bruto roll. Saat Resting vendor memilih aduannya, target roll mengikuti aduan yang dipilih.";
   note.font = { name: FONT, size: 9.5, italic: true, color: { argb: GRAY } };
 
   HEAD.forEach((h, i) => {
