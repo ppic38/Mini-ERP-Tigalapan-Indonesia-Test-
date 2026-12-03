@@ -789,7 +789,7 @@ export function ProductionCuttingTab({ vendorId }: { vendorId: string }) {
       if (!row) continue;
       rowRemaining.set(row.id, (rowRemaining.get(row.id) ?? 0) - 1);
       const kategori = selectedDetail?.lenganGroups.find((g) => g.id === row.lenganGroupId)?.kategori;
-      const info = estimateRollTarget(row, row.lengan, l.roll.grossKg, kategori);
+      const info = estimateRollTarget(row, row.lengan, l.roll.grossKg, kategori, selectedMrpId);
       const sizesText = Array.from(new Set(row.sizes.map((s) => s.size)))
         .filter((sz) => (info.baru[sz] ?? 0) > 0)
         .map((sz) => `${sz} ${info.baru[sz]}`)

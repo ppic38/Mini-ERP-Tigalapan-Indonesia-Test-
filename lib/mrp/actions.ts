@@ -50,7 +50,7 @@ import { nextReadableId, nextPoDisplayId } from "./repo/ids";
 import { getFlowSnapshot, getFlowSnapshotWithMeta } from "./repo/snapshot";
 import { scopeStateToVendor, stripVendorActorNames } from "./vendorScope";
 import { loadWeightTolerancePct, WEIGHT_TOLERANCE_KEY } from "./weightToleranceServer";
-import { brutoTargetTotal, distributeByWeights, kategoriUsesBrutoTarget } from "./rollTarget";
+import { brutoTargetActiveForMrp, brutoTargetTotal, distributeByWeights, kategoriUsesBrutoTarget } from "./rollTarget";
 import { assertRollCodesUnique } from "./rollCodeServer";
 import { invoiceUsesSuratJalan, suratJalanActiveForMrp } from "../invoice-import/surat-jalan";
 import { normalizeProposal, validateProposal } from "./proposal";
@@ -2795,7 +2795,7 @@ type SizeShift = { from: string; to: string; qty: number };
 /** Target hasil cutting per size untuk 1 roll (sama dengan targetSizesForBatch di derive.ts, versi server): target awal dari Aduan Pola,
  *  lalu -- untuk kategori yang memakai bruto (COMBED 24S, lihat lib/mrp/rollTarget.ts) -- disesuaikan bruto roll dari invoice material. */
 async function loadBatchTargetSizes(db: ReturnType<typeof supabaseServer>, batchId: string): Promise<Record<string, number>> {
-  const { data: batch } = await db.from("production_batches").select("aduan_row_id,qty_roll,code_roll,vendor_produksi,warna,lengan").eq("id", batchId).maybeSingle();
+  const { data: batch } = await db.from("production_batches").select("mrp_id,aduan_row_id,qty_roll,code_roll,vendor_produksi,warna,lengan").eq("id", batchId).maybeSingle();
   if (!batch) return {};
   const [{ data: row }, { data: rowSizes }] = await Promise.all([
     db.from("aduan_pola_rows").select("qty_roll,lengan_group_id").eq("id", batch.aduan_row_id).maybeSingle(),
@@ -2805,8 +2805,8 @@ async function loadBatchTargetSizes(db: ReturnType<typeof supabaseServer>, batch
   const target: Record<string, number> = {};
   for (const s of rowSizes ?? []) target[s.size] = Math.round(Number(s.qty) * ratio);
 
-  // Penyesuaian bruto: hanya 1 roll ber-code roll, grup kategori yang diterapkan, dan bruto ketemu di invoice material.
-  if (!row || !batch.code_roll || Number(batch.qty_roll) !== 1 || Number(row.qty_roll) <= 0) return target;
+  // Penyesuaian bruto: hanya MRP W46 ke atas, 1 roll ber-code roll, grup kategori yang diterapkan, dan bruto ketemu di invoice material.
+  if (!brutoTargetActiveForMrp(batch.mrp_id) || !row || !batch.code_roll || Number(batch.qty_roll) !== 1 || Number(row.qty_roll) <= 0) return target;
   const { data: grp } = await db.from("lengan_groups").select("kategori").eq("id", row.lengan_group_id).maybeSingle();
   if (!kategoriUsesBrutoTarget(grp?.kategori)) return target;
   const { data: rolls } = await db.from("raw_material_invoice_rolls").select("gross_kg,invoice_color_id").eq("code_roll", batch.code_roll);

@@ -1,5 +1,12 @@
 # Migrasi Project — Status & Riwayat
 
+## Target dari bruto hanya untuk MRP W46 ke atas (2026-12-03, tanpa migration) [target-bruto]
+Owner: fitur target by bruto diterapkan mulai W46, dibaca dari nomor di nama MRP; PPIC wajib mencantumkan nomor minggu (dikoordinasikan owner).
+- `brutoTargetActiveForMrp` (`lib/mrp/rollTarget.ts`, `BRUTO_TARGET_FROM_WEEK = 46`): terbaca `W46`, `W_46`, `W-46`, `W 46` (W di awal nama atau setelah pemisah). Nama tanpa W + angka, `MRPW46`, atau `46_...` = TIDAK memakai bruto (tetap target PPIC). Berlaku di List roll Resting, Cutting, Yield Alert, dan hitungan target di server (`loadBatchTargetSizes`).
+- Yang TIDAK dibatasi minggu (berlaku semua MRP): jatah roll Resting tidak bergantung urutan baris aduan + penjaga jatah di server, tampilan baru List roll (tanpa "Terapkan ke semua"), dan sheet "Roll" di Form Rasio.
+- Perhatian untuk PPIC: aturan lain (surat jalan KNITTO W45+, `mrpWeekNumber`) hanya membaca `W` yang menempel dengan angka, jadi pakai format `W46`, bukan `W_46`.
+- Diuji: 16 contoh nama dan batch W45 (122 tetap) vs W46 (122 -> 128), tsc bersih.
+
 ## Target cutting per roll menyesuaikan BRUTO roll, hanya COMBED 24S (2026-11-27, tanpa migration) [target-bruto]
 Owner: target per roll di Aduan Pola diset dengan asumsi 1 roll = 25 kg (Combed 24S: PDK 122, PJG 100), padahal bruto asli bisa 24,13 atau 26,19 kg, jadi target potong harus menyesuaikan.
 - **Aturan** (`lib/mrp/rollTarget.ts`, murni): target roll = 2 x pembulatan(bruto x faktor / 2); faktor Pendek 4,9 pcs/kg, Panjang 4,0 pcs/kg. Rumus ini identik dengan tabel "Range Berat Kain vs Qty" (diuji ke 46 baris tabel, termasuk batas bawah/atas range). Contoh: PDK 24,13 kg = 118, 26,19 kg = 128; PJG 24,13 kg = 96, 26,19 kg = 104. Total dibagi ke size menurut perbandingan Aduan Pola (metode sisa terbesar, jumlah akhir pas).

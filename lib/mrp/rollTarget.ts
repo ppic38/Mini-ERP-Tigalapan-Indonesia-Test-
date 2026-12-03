@@ -32,6 +32,16 @@ function lenganKey(lengan: string): string {
   return String(lengan ?? "").trim().toUpperCase();
 }
 
+/** Target dari bruto hanya untuk MRP minggu ini ke atas (owner 2026-12-03). */
+export const BRUTO_TARGET_FROM_WEEK = 46;
+
+/** Minggu dibaca dari nama MRP: "W46", "W_46", "W-46", "W 46" (W harus di awal atau setelah pemisah). Nama tanpa W + angka =
+ *  TIDAK memakai target bruto (PPIC wajib mencantumkan nomor minggu). */
+export function brutoTargetActiveForMrp(mrpId: string | null | undefined): boolean {
+  const m = String(mrpId ?? "").toUpperCase().match(/(?:^|[^A-Z0-9])W[\s_-]*(\d{1,3})(?![0-9])/);
+  return !!m && parseInt(m[1], 10) >= BRUTO_TARGET_FROM_WEEK;
+}
+
 export function kategoriUsesBrutoTarget(kategori: string | undefined | null): boolean {
   const k = normKategori(kategori);
   return (BRUTO_TARGET_KATEGORI as readonly string[]).includes(k);
@@ -132,12 +142,12 @@ const sumOf = (r: Record<string, number>) => Object.values(r).reduce((a, c) => a
 
 /** Target 1 roll untuk SATU baris Aduan Pola tertentu dari bruto (tanpa harus ada batch/code roll) -- dipakai Form Rasio untuk roll
  *  yang belum di-Resting. `awal` = qty aduan / jumlah roll aduan; `baru` = dari bruto kalau kategori diterapkan dan bruto valid, selain itu = awal. */
-export function estimateRollTarget(aduanRow: AduanPolaRow, lengan: string, grossKg: number | null, kategori: string | undefined | null): RollTargetInfo {
+export function estimateRollTarget(aduanRow: AduanPolaRow, lengan: string, grossKg: number | null, kategori: string | undefined | null, mrpId: string): RollTargetInfo {
   const awal: Record<string, number> = {};
   if (aduanRow.qtyRoll > 0) for (const s of aduanRow.sizes) awal[s.size] = Math.round(s.qty / aduanRow.qtyRoll);
   const totalAwal = sumOf(awal);
   const plain: RollTargetInfo = { awal, baru: awal, totalAwal, totalBaru: totalAwal, delta: 0, grossKg, applied: false, outOfRange: false };
-  if (grossKg === null || totalAwal <= 0 || !kategoriUsesBrutoTarget(kategori)) return plain;
+  if (grossKg === null || totalAwal <= 0 || !brutoTargetActiveForMrp(mrpId) || !kategoriUsesBrutoTarget(kategori)) return plain;
   const total = brutoTargetTotal(lengan, grossKg);
   if (total === null) return plain;
   const baru = distributeByWeights(
@@ -153,7 +163,7 @@ export function rollTargetInfo(batch: ProductionBatch, aduanRows: AduanPolaRow[]
   const awal = standardTargetSizes(batch, aduanRows);
   const totalAwal = sumOf(awal);
   const plain: RollTargetInfo = { awal, baru: awal, totalAwal, totalBaru: totalAwal, delta: 0, grossKg: null, applied: false, outOfRange: false };
-  if (!index || !batch.codeRoll || totalAwal <= 0) return plain;
+  if (!index || !batch.codeRoll || totalAwal <= 0 || !brutoTargetActiveForMrp(batch.mrpId)) return plain;
 
   const grossKg = index.grossByRoll.get(rollGrossKey(batch.vendorProduksi, batch.warna, batch.lengan, batch.codeRoll)) ?? null;
   if (grossKg === null) return plain;
