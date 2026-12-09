@@ -22,7 +22,8 @@ import {
   type VendorAccountRow,
 } from "@/lib/mrp/sysadminActions";
 import { INTERNAL_ACCOUNTS, type InternalRole } from "@/lib/internal-auth";
-import { FULL_PERMS, permsLabel, type ModulePerms } from "@/lib/auth/perms";
+import { permsLabel, type ModulePerms } from "@/lib/auth/perms";
+import { InternalPermissionPicker, type InternalPermValue } from "@/components/sysadmin/internal-permission-picker";
 
 function fmtTime(iso?: string): string {
   if (!iso) return "—";
@@ -324,31 +325,14 @@ function EditInternalRoleUserModal({
 /** Atur modul yang boleh dimasuki satu akun + izin Create / Read / Update / Delete per modul
  *  (migration 0094, owner 2026-12-09). Modul induk selalu ada dan wajib Read. Sysadmin tidak ditawarkan. */
 function UserModulesModal({ member, onClose, onDone }: { member: InternalRoleUserRow; onClose: () => void; onDone: () => void }) {
-  const modules = INTERNAL_ACCOUNTS.filter((a) => a.role !== "sysadmin");
-  const initial = (role: InternalRole): ModulePerms | null => member.modules.find((m) => m.role === role)?.perms ?? null;
-  const [perms, setPerms] = useState<Partial<Record<InternalRole, ModulePerms | null>>>(() => Object.fromEntries(modules.map((a) => [a.role, initial(a.role)])));
+  const [perms, setPerms] = useState<InternalPermValue>(() => Object.fromEntries(member.modules.map((m) => [m.role, m.perms])));
   const [reason, setReason] = useState("");
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
-  function toggleModule(role: InternalRole, on: boolean) {
-    setPerms((p) => ({ ...p, [role]: on ? { ...FULL_PERMS } : null }));
-  }
-  function toggle(role: InternalRole, key: keyof ModulePerms) {
-    setPerms((p) => {
-      const cur = p[role];
-      if (!cur) return p;
-      const next = { ...cur, [key]: !cur[key] };
-      // Read adalah syarat: mematikan Read mematikan semuanya; menyalakan C/U/D otomatis menyalakan Read.
-      if (key === "r" && !next.r) return { ...p, [role]: { c: false, r: false, u: false, d: false } };
-      if (key !== "r" && next[key]) next.r = true;
-      return { ...p, [role]: next };
-    });
-  }
-
   async function handleSave() {
     if (!reason.trim()) return setError("Alasan wajib diisi.");
-    const grants = modules.flatMap((a) => (perms[a.role] ? [{ role: a.role, perms: perms[a.role] as ModulePerms }] : []));
+    const grants = INTERNAL_ACCOUNTS.flatMap((a) => (perms[a.role] ? [{ role: a.role, perms: perms[a.role] as ModulePerms }] : []));
     setSaving(true);
     setError(null);
     const res = await sysadminSetInternalUserModulesAction(member.id, grants, reason.trim());
@@ -358,51 +342,18 @@ function UserModulesModal({ member, onClose, onDone }: { member: InternalRoleUse
     onClose();
   }
 
-  const cols: { key: keyof ModulePerms; label: string }[] = [
-    { key: "r", label: "Read" },
-    { key: "c", label: "Create" },
-    { key: "u", label: "Update" },
-    { key: "d", label: "Delete" },
-  ];
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-[#0B131B]/45 p-4" onClick={onClose}>
-      <div className="w-full max-w-[560px] rounded-lg bg-white shadow-[0_8px_24px_rgba(11,19,27,.2)]" onClick={(e) => e.stopPropagation()}>
+      <div className="w-full max-w-[620px] rounded-lg bg-white shadow-[0_8px_24px_rgba(11,19,27,.2)]" onClick={(e) => e.stopPropagation()}>
         <div className="border-b border-border-subtle px-5 py-3.5 font-sans text-[13px] font-semibold text-text-primary">
           Akses Modul & Izin — <span className="font-mono">{member.username}</span>
         </div>
         <div className="flex flex-col gap-3 px-5 py-4">
           <p className="font-sans text-[11.5px] leading-relaxed text-text-muted">
-            Satu akun bisa membuka beberapa modul sekaligus. Centang modul yang boleh dimasuki, lalu atur izinnya: Read (melihat), Create (menambah), Update (mengubah), Delete
-            (menghapus/membatalkan). Modul induk akun ini ({INTERNAL_ACCOUNTS.find((a) => a.role === member.role)?.label}) selalu ada dan wajib Read. Perubahan berlaku seketika.
+            Satu akun bisa membuka beberapa modul sekaligus. Klik modul untuk mengatur izinnya: Read (melihat), Create (menambah), Update (mengubah), Delete (menghapus/membatalkan).
+            Modul induk ({INTERNAL_ACCOUNTS.find((a) => a.role === member.role)?.label}) selalu ada dan wajib Read. Perubahan berlaku seketika.
           </p>
-          <div className="overflow-hidden rounded-md border border-border-subtle">
-            <div className="grid grid-cols-[1fr_repeat(4,64px)] items-center gap-x-2 bg-[#F7F9FB] px-3 py-2 font-sans text-[10.5px] font-medium uppercase tracking-wider text-text-muted">
-              <span>Modul</span>
-              {cols.map((c) => (
-                <span key={c.key} className="text-center">
-                  {c.label}
-                </span>
-              ))}
-            </div>
-            {modules.map((a) => {
-              const cur = perms[a.role] ?? null;
-              const isHome = a.role === member.role;
-              return (
-                <div key={a.role} className="grid grid-cols-[1fr_repeat(4,64px)] items-center gap-x-2 border-t border-[#F1F4F7] px-3 py-2 font-sans text-xs text-[#31414F]">
-                  <label className="flex items-center gap-2">
-                    <input type="checkbox" checked={!!cur} disabled={isHome} onChange={(e) => toggleModule(a.role, e.target.checked)} />
-                    <span className="font-semibold">{a.label}</span>
-                    {isHome && <span className="rounded bg-[#EEF3F8] px-1.5 py-px text-[10px] text-text-muted">modul induk</span>}
-                  </label>
-                  {cols.map((c) => (
-                    <span key={c.key} className="text-center">
-                      <input type="checkbox" checked={!!cur?.[c.key]} disabled={!cur || (isHome && c.key === "r")} onChange={() => toggle(a.role, c.key)} />
-                    </span>
-                  ))}
-                </div>
-              );
-            })}
-          </div>
+          <InternalPermissionPicker homeRole={member.role} value={perms} onChange={setPerms} />
           <div>
             <div className="mb-1 font-sans text-[10.5px] font-medium uppercase tracking-wider text-text-muted">Alasan (wajib, tercatat ke log audit)</div>
             <textarea value={reason} onChange={(e) => setReason(e.target.value)} rows={2} className="input w-full" />
