@@ -66,7 +66,11 @@ export const useInternalAuthStore = create<InternalAuthState>()(
       loginUser: async (role, username, password) => {
         const result = await loginInternalUserAction(role, username, password);
         if (!result.ok) return false;
-        set({ unlockedRoles: Array.from(new Set([...get().unlockedRoles, role])), actors: { ...get().actors, [role]: result.actor }, activeIdentity: role });
+        // Satu akun bisa membuka beberapa modul sekaligus (migration 0094): semua modul yang diizinkan ikut aktif.
+        const granted = result.roles && result.roles.length > 0 ? result.roles : [role];
+        const nextActors = { ...get().actors };
+        for (const r of granted) nextActors[r] = result.actor;
+        set({ unlockedRoles: Array.from(new Set([...get().unlockedRoles, ...granted])), actors: nextActors, activeIdentity: role });
         void useMrpStore.getState().refresh();
         return true;
       },

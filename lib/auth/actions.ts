@@ -5,6 +5,7 @@ import bcrypt from "bcryptjs";
 import { supabaseServer } from "../supabase/server";
 import { createInternalSessionToken, createVendorSessionToken, sessionCookieOptions, INTERNAL_SESSION_COOKIE, VENDOR_SESSION_COOKIE, readSession } from "./session";
 import { INTERNAL_ACCOUNTS, type InternalRole } from "../internal-auth";
+import { FULL_PERMS, permsFromRow, type ModulePerms } from "./perms";
 
 type LoginResult = { ok: true } | { ok: false; error: string };
 
@@ -94,16 +95,17 @@ export async function loginInternalUserAction(
   role: InternalRole,
   username: string,
   password: string
-): Promise<LoginResult & { actor?: { username: string; name: string } }> {
+): Promise<LoginResult & { actor?: { username: string; name: string }; roles?: InternalRole[] }> {
   const account = INTERNAL_ACCOUNTS.find((a) => a.role === role);
   if (!account) return { ok: false, error: "Modul tidak dikenali." };
   const query = username.trim();
   if (!query) return { ok: false, error: "Username atau password salah." };
 
+  // Revisi 2026-12-09 (migration 0094): username tidak lagi dikunci ke SATU modul. Akun boleh masuk lewat
+  // modul induknya ATAU modul lain yang diberi Sysadmin (internal_user_modules).
   const { data: match, error } = await supabaseServer()
     .from("internal_role_users")
     .select("id,role,username,name,password_hash,active")
-    .eq("role", role)
     .ilike("username", query)
     .maybeSingle();
   if (error) return { ok: false, error: "Gagal menghubungi server, coba lagi." };
@@ -112,13 +114,37 @@ export async function loginInternalUserAction(
   const passwordOk = await bcrypt.compare(password, match.password_hash);
   if (!passwordOk) return { ok: false, error: "Username atau password salah." };
 
+  const modules = await loadUserModules(match.id, match.role as InternalRole);
+  // Modul yang dipilih di layar login harus salah satu modul yang boleh dimasuki akun ini.
+  if (!modules.some((m) => m.role === role)) return { ok: false, error: "Username atau password salah." };
+
   const cookieStore = await cookies();
   const existing = await readSession(cookieStore);
-  const roles = Array.from(new Set([...existing.internalRoles, role]));
-  const actors = [...existing.internalActors.filter((a) => a.role !== role), { internalUserId: match.id, username: match.username, name: match.name, role }];
+  const granted = modules.map((m) => m.role);
+  const roles = Array.from(new Set([...existing.internalRoles, ...granted]));
+  const actors = [
+    ...existing.internalActors.filter((a) => !granted.includes(a.role)),
+    ...modules.map((m) => ({ internalUserId: match.id, username: match.username, name: match.name, role: m.role, ...(m.perms ? { perms: m.perms } : {}) })),
+  ];
   const token = await createInternalSessionToken(roles, actors);
   cookieStore.set(INTERNAL_SESSION_COOKIE, token, sessionCookieOptions);
-  return { ok: true, actor: { username: match.username, name: match.name } };
+  return { ok: true, actor: { username: match.username, name: match.name }, roles: granted };
+}
+
+/** Modul yang boleh dimasuki satu akun bernama beserta izinnya. Tanpa baris di internal_user_modules (atau
+ *  tabel belum ada) = hanya modul induk, akses penuh, TANPA penanda izin -- cookie persis seperti dulu. */
+async function loadUserModules(userId: string, homeRole: InternalRole): Promise<{ role: InternalRole; perms?: ModulePerms }[]> {
+  const { data, error } = await supabaseServer().from("internal_user_modules").select("role,can_create,can_read,can_update,can_delete").eq("user_id", userId);
+  if (error || !data || data.length === 0) return [{ role: homeRole }];
+  const byRole = new Map<InternalRole, ModulePerms>();
+  for (const r of data) {
+    if (INTERNAL_ACCOUNTS.some((a) => a.role === r.role) && r.role !== "sysadmin") byRole.set(r.role as InternalRole, permsFromRow(r));
+  }
+  if (!byRole.has(homeRole)) byRole.set(homeRole, FULL_PERMS);
+  // Semua modul akun ini membawa izin (termasuk modul induk), supaya pencabutan/ubah izin berlaku seketika.
+  return Array.from(byRole.entries())
+    .filter(([, perms]) => perms.r)
+    .map(([r, perms]) => ({ role: r, perms }));
 }
 
 /** Cek login vendor produksi (maklon): cocokkan nama/kode vendor (case-insensitive),

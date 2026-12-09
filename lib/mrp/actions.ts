@@ -42,6 +42,7 @@ async function toActionResultKeepAuth<T>(fn: () => Promise<T>): Promise<ActionRe
   }
 }
 import { requireSession, requireInternalRole, requireAnyInternalRole, internalActorForRole } from "../auth/session";
+import type { InternalOp } from "../auth/perms";
 import { internalAccountFor, type InternalRole } from "../internal-auth";
 import { supabaseServer } from "../supabase/server";
 import { after } from "next/server";
@@ -270,9 +271,9 @@ async function assertRollCodesOwnedByVendor(db: ReturnType<typeof supabaseServer
  *  HANYA di action yang ingin dicatat ke internal_action_log/approval_log (lihat logInternalAction
  *  & recordApprovalStep) -- action lain yang tidak butuh jejak "siapa klik" tetap pakai
  *  requireInternalRole biasa, tidak berubah. */
-async function requireInternalRoleWithActor(role: InternalRole): Promise<{ role: InternalRole; internalUserId: string | null; actorName: string }> {
+async function requireInternalRoleWithActor(role: InternalRole, op?: InternalOp): Promise<{ role: InternalRole; internalUserId: string | null; actorName: string }> {
   const session = await requireSession();
-  requireInternalRole(session, role);
+  requireInternalRole(session, role, op);
   const actor = internalActorForRole(session, role);
   if (actor) return { role, internalUserId: actor.internalUserId, actorName: actor.name };
   return { role, internalUserId: null, actorName: internalAccountFor(role)?.label ?? role };
@@ -334,7 +335,7 @@ async function checkPoApproved(mrpId: string) {
 // lihat supabase/migrations/0001_init.sql) -- semua yang TIDAK punya hubungan foreign key
 // langsung dijalankan paralel dalam gelombang yang sama.
 export async function importMrpAction(parsed: ParsedMrpImport, customId?: string): Promise<string> {
-  await requireInternalRole(await requireSession(), "ppic");
+  await requireInternalRole(await requireSession(), "ppic", "create");
   const db = supabaseServer();
 
   // Gelombang 1: generate id (kalau belum dikasih customId) & cek entitas default -- 2 query yang
@@ -434,7 +435,7 @@ export async function importMrpAction(parsed: ParsedMrpImport, customId?: string
 /** Approval MRP hanya untuk akun SCM bernama scm02 (Asisten Manager) -- revisi 2026-10-29, owner. */
 async function requireScmMrpApprover(): Promise<void> {
   const session = await requireSession();
-  requireInternalRole(session, "scm");
+  requireInternalRole(session, "scm", "update");
   const username = internalActorForRole(session, "scm")?.username;
   if (!scmMayApproveMrp(username)) {
     throw new Error(`Approval MRP khusus ${SCM_POSITION_LABEL.asisten} (scm02)${username ? ` -- akun ${username} tidak berwenang` : " -- akun utama SCM tidak bisa menyetujui MRP, login dengan akun scm02"}.`);
@@ -455,14 +456,14 @@ export async function approvePpicMrpAction(mrpId: string): Promise<void> {
  *  race condition (beberapa refresh() saling susul-menyusul, urutan selesainya tidak terjamin).
  *  Sekarang 1 UPDATE untuk semua baris sekaligus, 1 refresh() saja. */
 export async function assignMaterialSupplierAction(mrpId: string, materialRowIds: string[], supplier: string): Promise<void> {
-  await requireInternalRole(await requireSession(), "procurement");
+  await requireInternalRole(await requireSession(), "procurement", "update");
   if (materialRowIds.length === 0) return;
   const { error } = await supabaseServer().from("material_rows").update({ supplier }).in("id", materialRowIds).eq("mrp_id", mrpId);
   if (error) throw new Error(error.message);
 }
 
 export async function assignMaterialEntitasAction(mrpId: string, materialRowId: string, entitas: string): Promise<void> {
-  await requireInternalRole(await requireSession(), "procurement");
+  await requireInternalRole(await requireSession(), "procurement", "update");
   const { error } = await supabaseServer().from("material_rows").update({ entitas }).eq("id", materialRowId).eq("mrp_id", mrpId);
   if (error) throw new Error(error.message);
 }
@@ -475,7 +476,7 @@ export async function assignMaterialEntitasAction(mrpId: string, materialRowId: 
  *  lebih kecil dari qtyRoll baris aduan asalnya, baris itu di-split proporsional (bukan digabung
  *  rata, konsisten dengan pola split yang sudah ada), sisanya tetap di vendor asal. */
 export async function switchAduanVendorByRollAction(mrpId: string, warna: string, lengan: Lengan, fromVendor: string, toVendor: string, rollCount: number): Promise<void> {
-  await requireInternalRole(await requireSession(), "procurement");
+  await requireInternalRole(await requireSession(), "procurement", "update");
   if (fromVendor === toVendor) throw new Error("Vendor tujuan harus berbeda dari vendor asal.");
   if (!Number.isInteger(rollCount) || rollCount <= 0) throw new Error("Jumlah roll harus bilangan bulat positif.");
   const db = supabaseServer();
@@ -524,7 +525,7 @@ export async function rejectPpicMrpAction(mrpId: string, reason: string): Promis
 // sudah 100% diketahui begitu insert sukses (tidak ada nilai turunan lain yang baru dihitung
 // trigger/RPC di server), jadi aman dikembalikan apa adanya.
 export async function sendPoToFinanceAction(mrpId: string): Promise<{ materialPOs: MaterialPO[]; maklonPOs: MaklonPO[]; mrpFullySent: boolean }> {
-  const submitter = await requireInternalRoleWithActor("procurement");
+  const submitter = await requireInternalRoleWithActor("procurement", "create");
   const db = supabaseServer();
   // Targeted (bukan getFlowSnapshot() penuh): aduanRows/materialRows di-scope ke mrpId ini saja;
   // hargaMaklon/hargaKain/hargaKainPks/entitasList tabel lookup GLOBAL kecil, tetap di-fetch
@@ -918,7 +919,7 @@ async function fetchUnapprovedMaterialPos(db: SupabaseClient, scope: { mrpId: st
  *  supaya tetap konsisten (invoiced_rolls dibiarkan apa adanya -- PO belum approved harusnya belum
  *  pernah diinvoice, tapi tetap dihitung dari situ untuk jaga-jaga). */
 export async function roundMaterialPoRollCountsAction(): Promise<{ affectedPoIds: string[] }> {
-  await requireInternalRole(await requireSession(), "procurement");
+  await requireInternalRole(await requireSession(), "procurement", "update");
   const db = supabaseServer();
   const pos = await fetchUnapprovedMaterialPos(db, undefined);
   const affectedPoIds: string[] = [];
@@ -946,7 +947,7 @@ export async function roundMaterialPoRollCountsAction(): Promise<{ affectedPoIds
 /** Kembalikan ke pecahan semula (kebalikan roundMaterialPoRollCountsAction) -- lihat catatan di
  *  atas untuk penjelasan lengkap & alasan scope `!approved`. */
 export async function revertMaterialPoRollRoundingAction(): Promise<{ affectedPoIds: string[] }> {
-  await requireInternalRole(await requireSession(), "procurement");
+  await requireInternalRole(await requireSession(), "procurement", "delete");
   const db = supabaseServer();
   const pos = await fetchUnapprovedMaterialPos(db, undefined);
   const affectedPoIds: string[] = [];
@@ -972,7 +973,7 @@ export async function revertMaterialPoRollRoundingAction(): Promise<{ affectedPo
 }
 
 export async function approveMaterialPoAction(id: string): Promise<void> {
-  const actor = await requireInternalRoleWithActor("finance");
+  const actor = await requireInternalRoleWithActor("finance", "update");
   const db = supabaseServer();
   const po = await fetchOneMaterialPo(db, id);
   if (!po) return;
@@ -1019,7 +1020,7 @@ async function writeMaterialPoSplit(db: ReturnType<typeof supabaseServer>, origi
 }
 
 export async function approveMaklonPoAction(id: string): Promise<void> {
-  const actor = await requireInternalRoleWithActor("finance");
+  const actor = await requireInternalRoleWithActor("finance", "update");
   const db = supabaseServer();
   // Approve HANYA mengubah `approved` -- status FULL/PARTIAL_WAITING_MATERIAL dipertahankan
   // apa adanya (lihat finalizeMaklonPo). Matriks Approval PO (migration 0055): ini = persetujuan
@@ -1034,7 +1035,7 @@ export async function approveMaklonPoAction(id: string): Promise<void> {
  *  satu PO yang tidak memenuhi syarat menggagalkan seluruh permintaan. Alasan ditolak dikembalikan sebagai nilai (ActionResult). */
 export async function cancelMaklonPoApprovalAction(ids: string[], reason: string): Promise<ActionResult<{ cancelled: number }>> {
   return toActionResult(async () => {
-    const actor = await requireInternalRoleWithActor("finance");
+    const actor = await requireInternalRoleWithActor("finance", "delete");
     if (!reason.trim()) throw new Error("Alasan pembatalan wajib diisi.");
     const poIds = Array.from(new Set(ids));
     if (poIds.length === 0) throw new Error("Tidak ada PO yang dipilih.");
@@ -1164,7 +1165,7 @@ export async function bookInvoiceAction(poId: string, input: BookInvoiceInput): 
 }
 
 async function bookInvoiceImpl(poId: string, input: BookInvoiceInput): Promise<void> {
-  await requireInternalRole(await requireSession(), "procurement");
+  await requireInternalRole(await requireSession(), "procurement", "create");
   // Item revisi 2026-09-17 (owner: "action create invoice/payment invoice tidak bisa dilakukan
   // kalau tidak upload lampiran invoice/bukti pembayaran"): dulu CUMA dicek client-side
   // (canSubmit di paying-voucher-wizard.tsx) -- server percaya begitu saja kalau field ini kosong
@@ -1347,7 +1348,7 @@ export async function transferMaterialAction(
   toVendor: string,
   deliveryDate: string
 ): Promise<void> {
-  await requireInternalRole(await requireSession(), "procurement");
+  await requireInternalRole(await requireSession(), "procurement", "update");
   const db = supabaseServer();
   const snapshot = await getFlowSnapshot();
 
@@ -1603,7 +1604,7 @@ const MAKLON_PO_ACTIVE_STATUSES: MaklonPO["status"][] = ["FULL_WAITING_MATERIAL"
  *  Vendor B (penerima) dapat tarif maklon PENUH untuk pcs yang dia selesaikan (keputusan user) --
  *  vendor A TIDAK dapat kompensasi apa pun dari sistem untuk roll yang sudah sempat dia potong. */
 export async function withdrawVendorProductionAction(mrpId: string, fromVendor: string, toVendor: string): Promise<void> {
-  await requireInternalRole(await requireSession(), "procurement");
+  await requireInternalRole(await requireSession(), "procurement", "delete");
   if (fromVendor === toVendor) throw new Error("Vendor tujuan harus berbeda dari vendor asal.");
   const db = supabaseServer();
   // BUG FIX (2026-09-11, sama akar dengan fix dropdown vendor code di UI): teks notifikasi/catatan
@@ -1742,7 +1743,7 @@ export async function withdrawVendorProductionAction(mrpId: string, fromVendor: 
  *  waktu penanda pertama dipertahankan); invoice yang sudah lunas dilewati. */
 export async function setInvoicesTxnCreatedAction(invoiceIds: string[], created: boolean): Promise<ActionResult<void>> {
   try {
-    const actor = await requireInternalRoleWithActor("finance");
+    const actor = await requireInternalRoleWithActor("finance", "update");
     if (invoiceIds.length === 0) return { ok: true, data: undefined };
     const db = supabaseServer();
     const { data: rows, error: selErr } = await db.from("raw_material_invoices").select("id,status,txn_created_at,no_invoice_vendor,early_release,paid_at").in("id", invoiceIds);
@@ -1767,7 +1768,7 @@ export async function setInvoicesPaidAction(
   proof?: { dataUrl: string; fileName?: string },
   extra?: { transferAmount?: number; depositUsed?: number; support?: { dataUrl: string; fileName?: string } }
 ): Promise<void> {
-  const actor = await requireInternalRoleWithActor("finance");
+  const actor = await requireInternalRoleWithActor("finance", "update");
   // Item revisi 2026-09-17 (owner: "action payment invoice tidak bisa dilakukan kalau tidak
   // upload bukti pembayaran"): dulu action ini & setInvoicePaymentProofAction dipanggil terpisah
   // dari client (payment-panel.tsx) -- client SUDAH menggerbang lewat canPay (!!proofDataUrl),
@@ -1865,7 +1866,7 @@ export async function setInvoicesPaidAction(
  *  file yang sama perlu nempel ke semua invoice itu dalam SATU round-trip (alur kerja Finance
  *  yang sebenarnya), bukan upload berulang per invoice. */
 export async function setInvoicePaymentProofAction(invoiceIds: string[], dataUrl: string, fileName?: string): Promise<void> {
-  await requireInternalRole(await requireSession(), "finance");
+  await requireInternalRole(await requireSession(), "finance", "update");
   const db = supabaseServer();
   const uploadedAt = nowIso();
   for (const invoiceId of invoiceIds) {
@@ -1916,7 +1917,7 @@ export async function getInvoicePaymentProofAction(invoiceId: string): Promise<{
 }
 
 export async function setInvoicesDeliveryAction(invoiceIds: string[], deliveryDate: string): Promise<void> {
-  await requireInternalRole(await requireSession(), "procurement");
+  await requireInternalRole(await requireSession(), "procurement", "update");
   const db = supabaseServer();
   const { data: invoices } = await db.from("raw_material_invoices").select("id,status").in("id", invoiceIds);
   for (const inv of invoices ?? []) {
@@ -1937,7 +1938,7 @@ type SuratJalanApplyInput = {
 
 export async function applySuratJalanAction(input: SuratJalanApplyInput): Promise<ActionResult<{ updated: number; unchanged: number }>> {
   return toActionResultKeepAuth(async () => {
-    const actor = await requireInternalRoleWithActor("procurement");
+    const actor = await requireInternalRoleWithActor("procurement", "create");
     const db = supabaseServer();
     const res = await applySuratJalanCore(db, input, null);
     await logInternalAction(actor, `Surat jalan ${input.noOrder}: ${res.updated} code roll disimpan${res.unchanged > 0 ? `, ${res.unchanged} sudah sama` : ""} (${input.fileName})`, "raw_material_invoices", input.invoiceId);
@@ -2667,7 +2668,7 @@ export async function getMaterialClaimPhotoAction(claimKey: string): Promise<{ d
 }
 
 export async function setMaterialPoEntityAction(poId: string, entitas: string): Promise<void> {
-  await requireInternalRole(await requireSession(), "finance");
+  await requireInternalRole(await requireSession(), "finance", "update");
   const db = supabaseServer();
   const { error } = await db.from("material_pos").update({ entity: entitas }).eq("id", poId);
   if (error) throw new Error(error.message);
@@ -2678,13 +2679,13 @@ export async function setMaterialPoEntityAction(poId: string, entitas: string): 
 }
 
 export async function setMaterialPoColorEntityAction(poId: string, warna: string, lengan: Lengan, entitas: string): Promise<void> {
-  await requireInternalRole(await requireSession(), "finance");
+  await requireInternalRole(await requireSession(), "finance", "update");
   const { error } = await supabaseServer().from("material_po_color_breakdown").update({ entitas }).eq("material_po_id", poId).eq("warna", warna).eq("lengan", lengan);
   if (error) throw new Error(error.message);
 }
 
 export async function approveAllMaterialPosAction(): Promise<void> {
-  const actor = await requireInternalRoleWithActor("finance");
+  const actor = await requireInternalRoleWithActor("finance", "update");
   const db = supabaseServer();
   const toApprove = await fetchUnapprovedMaterialPos(db, undefined);
   const mrpIds = Array.from(new Set(toApprove.map((po) => po.mrpId)));
@@ -2695,7 +2696,7 @@ export async function approveAllMaterialPosAction(): Promise<void> {
 }
 
 export async function approveVendorMaterialPosAction(mrpId: string, vendor: string): Promise<void> {
-  const actor = await requireInternalRoleWithActor("finance");
+  const actor = await requireInternalRoleWithActor("finance", "update");
   const db = supabaseServer();
   const toApprove = await fetchUnapprovedMaterialPos(db, { mrpId, vendorProduksi: vendor });
   for (const po of toApprove) {
@@ -2711,7 +2712,7 @@ export async function approveVendorMaterialPosAction(mrpId: string, vendor: stri
  *  supplier lain yang belum dicek Finance. Di sini cuma id yang dikirim yang diproses -- logika
  *  split per entitas SAMA persis dengan approveVendorMaterialPosAction/approveMaterialPoAction. */
 export async function approveMaterialPosByIdsAction(mrpId: string, poIds: string[]): Promise<void> {
-  const actor = await requireInternalRoleWithActor("finance");
+  const actor = await requireInternalRoleWithActor("finance", "update");
   if (poIds.length === 0) return;
   const db = supabaseServer();
   for (const id of poIds) {
@@ -3276,13 +3277,13 @@ async function updateBatchesToCuttingImpl(
 /** Tandai alert yield <99% roll ini sudah ditindaklanjuti/di-approve dari portal internal
  *  Produksi (audience "produksi" — BUKAN Procurement, beda dari material claim berat). */
 export async function resolveProductionYieldAction(batchId: string, note: string): Promise<void> {
-  await requireInternalRole(await requireSession(), "produksi");
+  await requireInternalRole(await requireSession(), "produksi", "update");
   const { error } = await supabaseServer().from("production_yield_resolutions").upsert({ production_batch_id: batchId, note, resolved_at: today() });
   if (error) throw new Error(error.message);
 }
 
 export async function unresolveProductionYieldAction(batchId: string): Promise<void> {
-  await requireInternalRole(await requireSession(), "produksi");
+  await requireInternalRole(await requireSession(), "produksi", "delete");
   await supabaseServer().from("production_yield_resolutions").delete().eq("production_batch_id", batchId);
 }
 
@@ -3361,13 +3362,13 @@ export async function deleteDeliveryKoliAction(koliId: string): Promise<ActionRe
 }
 
 export async function setVendorInvoiceDueDateAction(invoiceId: string, dueDate: string): Promise<void> {
-  await requireInternalRole(await requireSession(), "finance");
+  await requireInternalRole(await requireSession(), "finance", "update");
   const { error } = await supabaseServer().from("vendor_invoices").update({ due_date: dueDate }).eq("id", invoiceId);
   if (error) throw new Error(error.message);
 }
 
 export async function setVendorInvoiceOngkirAction(invoiceId: string, ongkirTotal: number): Promise<void> {
-  await requireInternalRole(await requireSession(), "procurement");
+  await requireInternalRole(await requireSession(), "procurement", "update");
   const { error } = await supabaseServer().from("vendor_invoices").update({ ongkir_total: Math.max(0, ongkirTotal) }).eq("id", invoiceId);
   if (error) throw new Error(error.message);
 }
@@ -3468,7 +3469,7 @@ async function findOpenClaimHistoryId(db: ReturnType<typeof supabaseServer>, inv
 }
 
 export async function resolveMaterialClaimAction(key: string, note: string): Promise<void> {
-  await requireInternalRole(await requireSession(), "procurement");
+  await requireInternalRole(await requireSession(), "procurement", "update");
   const parsed = parseClaimKey(key);
   if (!parsed) return;
   const db = supabaseServer();
@@ -3487,7 +3488,7 @@ export async function resolveMaterialClaimAction(key: string, note: string): Pro
 }
 
 export async function unresolveMaterialClaimAction(key: string): Promise<void> {
-  await requireInternalRole(await requireSession(), "procurement");
+  await requireInternalRole(await requireSession(), "procurement", "delete");
   const parsed = parseClaimKey(key);
   if (!parsed) return;
   const db = supabaseServer();
@@ -3565,7 +3566,7 @@ async function fetchOneInvoiceForClaims(db: SupabaseClient, invoiceId: string): 
  *  "Buat PV Pengganti" bisa dipakai (lihat gate baru di createClaimReplacementInvoiceAction).
  *  Tanpa notifikasi, tanpa catatan tambahan -- murni penanda "sudah dilihat/ditindaklanjuti". */
 export async function acceptMaterialClaimAction(key: string): Promise<void> {
-  await requireInternalRole(await requireSession(), "procurement");
+  await requireInternalRole(await requireSession(), "procurement", "update");
   const parsed = parseClaimKey(key);
   if (!parsed) return;
   const db = supabaseServer();
@@ -3589,7 +3590,7 @@ export async function acceptMaterialClaimAction(key: string): Promise<void> {
  *  yang masih in-flight di stage RETUR_DIMINTA/RETUR_DIKIRIM/RETUR_DITERIMA dari sebelum flow ini
  *  tetap bisa diselesaikan lewat jalur lamanya -- lihat keputusan desain D1 di spec. */
 export async function requestMaterialClaimReturAction(key: string, note: string): Promise<void> {
-  await requireInternalRole(await requireSession(), "procurement");
+  await requireInternalRole(await requireSession(), "procurement", "create");
   const parsed = parseClaimKey(key);
   if (!parsed) return;
   const db = supabaseServer();
@@ -3614,7 +3615,7 @@ export async function requestMaterialClaimReturAction(key: string, note: string)
 }
 
 export async function cancelMaterialClaimReturRequestAction(key: string): Promise<void> {
-  await requireInternalRole(await requireSession(), "procurement");
+  await requireInternalRole(await requireSession(), "procurement", "delete");
   const parsed = parseClaimKey(key);
   if (!parsed) return;
   const db = supabaseServer();
@@ -3657,7 +3658,7 @@ export async function cancelMaterialClaimReturRequestAction(key: string): Promis
 /** @deprecated — jalur lama, tidak lagi dipicu dari UI sejak flow bertahap 2026-09-11. Lihat
  *  komentar @deprecated di requestMaterialClaimReturAction & keputusan desain D1 di spec. */
 export async function markMaterialClaimReturDeliveredAction(key: string, note?: string): Promise<void> {
-  await requireInternalRole(await requireSession(), "procurement");
+  await requireInternalRole(await requireSession(), "procurement", "update");
   const parsed = parseClaimKey(key);
   if (!parsed) return;
   const db = supabaseServer();
@@ -3748,7 +3749,7 @@ export async function createClaimReplacementInvoiceAction(
   buktiInvoiceDataUrl?: string,
   buktiInvoiceFileName?: string
 ): Promise<string> {
-  await requireInternalRole(await requireSession(), "procurement");
+  await requireInternalRole(await requireSession(), "procurement", "create");
   const parsed = parseClaimKey(key);
   if (!parsed) throw new Error("Klaim tidak valid.");
   if (!(rateBaru > 0) || !(beratBaruKg > 0)) throw new Error("Rate & berat roll pengganti harus lebih dari 0.");
@@ -3938,7 +3939,7 @@ export async function createClaimReplacementInvoiceBundleAction(
   buktiInvoiceDataUrl?: string,
   buktiInvoiceFileName?: string
 ): Promise<string> {
-  await requireInternalRole(await requireSession(), "procurement");
+  await requireInternalRole(await requireSession(), "procurement", "create");
 
   // 1.1 Validasi awal -- server tidak pernah percaya input client apa pun, termasuk validasi yang
   // sudah dilakukan UI (checkbox disable dkk, lihat material-claims/page.tsx).
@@ -4188,7 +4189,7 @@ export async function createClaimReplacementInvoiceBundleAction(
  *  ini (DELIVERY dulu baru resolve, dalam SATU transaksi/aksi) mencegah roll lama & roll pengganti
  *  tampil dobel di Cutting. */
 export async function markClaimReplacementShippedAction(key: string): Promise<void> {
-  await requireInternalRole(await requireSession(), "procurement");
+  await requireInternalRole(await requireSession(), "procurement", "update");
   const parsed = parseClaimKey(key);
   if (!parsed) throw new Error("Klaim tidak valid.");
   const db = supabaseServer();
@@ -4239,7 +4240,7 @@ export async function markClaimReplacementShippedAction(key: string): Promise<vo
  *  invoice dari halaman Saldo Deposit Vendor, walau `amount` yang dipilih user itu 1 angka
  *  gabungan untuk semua invoice terpilih sekaligus. */
 export async function applyVendorDepositAction(supplier: string, amount: number, invoiceIds: string[], note?: string): Promise<void> {
-  await requireInternalRole(await requireSession(), "finance");
+  await requireInternalRole(await requireSession(), "finance", "create");
   if (!(amount > 0)) throw new Error("Jumlah saldo yang dipakai harus lebih dari 0.");
   if (invoiceIds.length === 0) throw new Error("Pilih minimal 1 invoice.");
   const db = supabaseServer();
@@ -4278,7 +4279,7 @@ export async function applyVendorDepositAction(supplier: string, amount: number,
  *  dihitung live dari SUM seluruh baris (vendorDepositBalance), jadi menghapus baris otomatis
  *  mengoreksi saldo berjalan tanpa perlu migrasi/kompensasi baris lain. */
 export async function deleteVendorDepositEntryAction(id: string): Promise<void> {
-  await requireInternalRole(await requireSession(), "finance");
+  await requireInternalRole(await requireSession(), "finance", "delete");
   const { error } = await supabaseServer().from("vendor_deposits").delete().eq("id", id);
   if (error) throw new Error(error.message);
 }
@@ -4288,7 +4289,7 @@ export async function deleteVendorDepositEntryAction(id: string): Promise<void> 
  *  waktu resetAllAction menghapus mrp (baru dibetulkan di action itu sendiri, tapi baris LAMA yang
  *  sudah terlanjur "yatim" dari sebelum perbaikan itu tetap butuh cara dibersihkan manual). */
 export async function deleteMaterialClaimHistoryAction(id: string): Promise<void> {
-  await requireInternalRole(await requireSession(), "procurement");
+  await requireInternalRole(await requireSession(), "procurement", "delete");
   const { error } = await supabaseServer().from("material_claim_history").delete().eq("id", id);
   if (error) throw new Error(error.message);
 }
@@ -4339,7 +4340,7 @@ async function fetchHargaTables(db: SupabaseClient): Promise<{ hargaKain: HargaK
 }
 
 export async function closePoWithReasonAction(poId: string, reason: string, warna: string, lengan: Lengan, closeQty: number): Promise<void> {
-  await requireInternalRole(await requireSession(), "procurement");
+  await requireInternalRole(await requireSession(), "procurement", "update");
   const db = supabaseServer();
   const po = await fetchOneMaterialPo(db, poId);
   if (!po) return;
@@ -4395,7 +4396,7 @@ export async function closePoWithReasonAction(poId: string, reason: string, warn
 }
 
 export async function reassignMaterialToSupplierAction(poId: string, warna: string, lengan: Lengan, moveQty: number, newSupplier: string, reason: string): Promise<void> {
-  const submitter = await requireInternalRoleWithActor("procurement");
+  const submitter = await requireInternalRoleWithActor("procurement", "update");
   const db = supabaseServer();
   const po = await fetchOneMaterialPo(db, poId);
   if (!po) return;
@@ -4607,7 +4608,7 @@ export async function submitFobMaklonInvoiceAction(maklonPoId: string, note?: st
 }
 
 export async function approveMaklonInvoiceAction(invoiceId: string): Promise<void> {
-  await requireInternalRole(await requireSession(), "finance");
+  await requireInternalRole(await requireSession(), "finance", "update");
   const db = supabaseServer();
   const { data: inv } = await db.from("maklon_invoices").select("id,vendor_produksi").eq("id", invoiceId).single();
   await db.from("maklon_invoices").update({ status: "APPROVED", approved_at: today() }).eq("id", invoiceId);
@@ -4615,7 +4616,7 @@ export async function approveMaklonInvoiceAction(invoiceId: string): Promise<voi
 }
 
 export async function payMaklonInvoiceAction(invoiceId: string): Promise<void> {
-  await requireInternalRole(await requireSession(), "finance");
+  await requireInternalRole(await requireSession(), "finance", "update");
   const db = supabaseServer();
   const { data: inv } = await db.from("maklon_invoices").select("id,vendor_produksi,maklon_po_id").eq("id", invoiceId).single();
   if (!inv) return;
@@ -6206,7 +6207,7 @@ async function repriceAfterMasterChange(): Promise<void> {
 }
 
 export async function setVendorInvoiceStatusAction(invoiceId: string, status: "SUBMITTED" | "REVISION" | "APPROVED" | "PAID"): Promise<void> {
-  const actor = await requireInternalRoleWithActor("procurement");
+  const actor = await requireInternalRoleWithActor("procurement", "update");
   const db = supabaseServer();
   const { data: invoice } = await db.from("vendor_invoices").select("id,vendor_produksi").eq("id", invoiceId).single();
   await db
@@ -6235,7 +6236,7 @@ export type SavePaymentProposalInput = {
  *  tidak bisa dimasukkan/dilepas. Alasan penolakan dikembalikan sebagai nilai (Next menyembunyikan pesan Error di production). */
 export async function savePaymentProposalAction(input: SavePaymentProposalInput): Promise<ActionResult<void>> {
   try {
-    const actor = await requireInternalRoleWithActor("procurement");
+    const actor = await requireInternalRoleWithActor("procurement", "create");
     const ids = Array.from(new Set(input.invoiceIds));
     if (ids.length === 0) throw new Error("Pilih minimal satu invoice vendor untuk proposal ini.");
     const proposal = normalizeProposal(input.proposal);
@@ -6278,7 +6279,7 @@ export async function savePaymentProposalAction(input: SavePaymentProposalInput)
 /** Hapus proposal dari semua invoice yang belum lunas bernomor itu. Invoice yang sudah lunas tetap menyimpan proposalnya sebagai arsip. */
 export async function deletePaymentProposalAction(no: string): Promise<ActionResult<void>> {
   try {
-    const actor = await requireInternalRoleWithActor("procurement");
+    const actor = await requireInternalRoleWithActor("procurement", "delete");
     const db = supabaseServer();
     const { data: rows, error } = await db.from("vendor_invoices").select("id,status").eq("proposal->>no", no);
     if (error) throw new Error(error.message.includes("proposal") ? PROPOSAL_COLUMN_MISSING : error.message);
@@ -6306,7 +6307,7 @@ const VENDOR_PROOF_TABLE_MISSING = "Jalankan migration 0075 (tabel vendor_invoic
  *  beberapa invoice yang dibayar bersamaan. Alasan penolakan dikembalikan sebagai nilai (Next menyembunyikan pesan Error di production). */
 export async function payVendorInvoicesAction(invoiceIds: string[], proof: { dataUrl: string; fileName?: string }): Promise<ActionResult<void>> {
   try {
-    const actor = await requireInternalRoleWithActor("finance");
+    const actor = await requireInternalRoleWithActor("finance", "update");
     assertVendorInvoiceProof(proof);
     const ids = Array.from(new Set(invoiceIds));
     if (ids.length === 0) return { ok: true, data: undefined };
@@ -6347,7 +6348,7 @@ export async function payVendorInvoicesAction(invoiceIds: string[], proof: { dat
 export async function setVendorInvoicesTxnCreatedAction(invoiceIds: string[], created: boolean): Promise<ActionResult<void>> {
   const MIGRATION_MISSING = "Jalankan migration 0091 (kolom txn_created_at/txn_created_by di vendor_invoices) di Supabase dulu.";
   try {
-    const actor = await requireInternalRoleWithActor("finance");
+    const actor = await requireInternalRoleWithActor("finance", "update");
     const ids = Array.from(new Set(invoiceIds));
     if (ids.length === 0) return { ok: true, data: undefined };
     const db = supabaseServer();
@@ -6369,7 +6370,7 @@ export async function setVendorInvoicesTxnCreatedAction(invoiceIds: string[], cr
 /** Lampirkan / ganti bukti pembayaran untuk invoice vendor yang SUDAH lunas (mis. yang dibayar sebelum aturan bukti wajib berlaku). */
 export async function setVendorInvoicePaymentProofAction(invoiceIds: string[], proof: { dataUrl: string; fileName?: string }): Promise<ActionResult<void>> {
   try {
-    await requireInternalRole(await requireSession(), "finance");
+    await requireInternalRole(await requireSession(), "finance", "update");
     assertVendorInvoiceProof(proof);
     const ids = Array.from(new Set(invoiceIds));
     if (ids.length === 0) return { ok: true, data: undefined };
@@ -6440,7 +6441,7 @@ async function attachmentRefId(db: ReturnType<typeof supabaseServer>, kind: Atta
 /** Siapa yang boleh menambah/mengganti file tambahan, dan file utamanya harus sudah ada. */
 async function assertAttachmentWritable(db: ReturnType<typeof supabaseServer>, kind: AttachmentKind, refId: string): Promise<void> {
   if (kind === "INVOICE_PAYMENT_PROOF" || kind === "VENDOR_INVOICE_PROOF") {
-    await requireInternalRole(await requireSession(), "finance");
+    await requireInternalRole(await requireSession(), "finance", "update");
     const table = kind === "INVOICE_PAYMENT_PROOF" ? "invoice_payment_proofs" : "vendor_invoice_payment_proofs";
     const { data } = await db.from(table).select("invoice_id").eq("invoice_id", refId).maybeSingle();
     if (!data) throw new Error("File utama bukti pembayaran belum ada.");
@@ -6639,7 +6640,7 @@ export async function saveEkspedisiInvoiceAction(
   nota?: AttachmentFileInput
 ): Promise<ActionResult<void>> {
   return toActionResult(async () => {
-    const actor = await requireInternalRoleWithActor("procurement");
+    const actor = await requireInternalRoleWithActor("procurement", "update");
     const noResi = (input.noResi ?? "").trim();
     const biayaUtama = Math.round(Number(input.biaya));
     if (!noResi) throw new Error("No resi wajib diisi.");
@@ -6715,7 +6716,7 @@ export async function saveEkspedisiInvoiceAction(
 /** Procurement: ajukan invoice ekspedisi yang sudah tervalidasi ke Finance. Nota ekspedisi minimal satu file. */
 export async function submitEkspedisiInvoiceAction(key: string): Promise<ActionResult<void>> {
   return toActionResult(async () => {
-    const actor = await requireInternalRoleWithActor("procurement");
+    const actor = await requireInternalRoleWithActor("procurement", "update");
     const db = supabaseServer();
     const rows = await loadEkspedisiGroup(db, key);
     const inv = rows[0].ekspedisi_invoice;
@@ -6732,7 +6733,7 @@ export async function submitEkspedisiInvoiceAction(key: string): Promise<ActionR
 /** Procurement: tarik kembali invoice ekspedisi yang sudah diajukan (belum dibayar) supaya bisa diperbaiki. */
 export async function withdrawEkspedisiInvoiceAction(key: string): Promise<ActionResult<void>> {
   return toActionResult(async () => {
-    const actor = await requireInternalRoleWithActor("procurement");
+    const actor = await requireInternalRoleWithActor("procurement", "delete");
     const db = supabaseServer();
     const rows = await loadEkspedisiGroup(db, key);
     const inv = rows[0].ekspedisi_invoice;
@@ -6746,7 +6747,7 @@ export async function withdrawEkspedisiInvoiceAction(key: string): Promise<Actio
  *  saat mengunggah ulang). Satu panggilan per file supaya tetap di bawah batas ukuran Server Action. */
 export async function addEkspedisiInvoiceFileAction(key: string, kind: EkspedisiKind, file: AttachmentFileInput, replace: boolean): Promise<ActionResult<void>> {
   return toActionResult(async () => {
-    const actor = await requireInternalRoleWithActor(kind === "NOTA" ? "procurement" : "finance");
+    const actor = await requireInternalRoleWithActor(kind === "NOTA" ? "procurement" : "finance", "create");
     checkEkspedisiFile(file);
     const db = supabaseServer();
     const rows = await loadEkspedisiGroup(db, key);
@@ -6784,7 +6785,7 @@ export async function getEkspedisiInvoiceFilesAction(key: string, kind: Ekspedis
  *  beberapa resi yang dibayar bersamaan. File bukti ke-2 dan seterusnya diunggah klien lewat `addEkspedisiInvoiceFileAction`. */
 export async function payEkspedisiInvoicesAction(keys: string[], proof: AttachmentFileInput): Promise<ActionResult<void>> {
   return toActionResult(async () => {
-    const actor = await requireInternalRoleWithActor("finance");
+    const actor = await requireInternalRoleWithActor("finance", "update");
     checkEkspedisiFile(proof);
     const unique = Array.from(new Set(keys));
     if (unique.length === 0) return;
@@ -6823,7 +6824,7 @@ export async function payEkspedisiInvoicesAction(keys: string[], proof: Attachme
  *  qty dari client). Gate invoice PAID (R9) divalidasi ULANG di sini (bukan cuma di UI) lewat
  *  `group.gateReason`. */
 export async function receiveWarehouseResiGroupAction(resiGroupId: string, note?: string): Promise<void> {
-  await requireInternalRole(await requireSession(), "warehouse");
+  await requireInternalRole(await requireSession(), "warehouse", "update");
   const db = supabaseServer();
 
   // Idempotent -- resi group ini sudah pernah dibongkar sebelumnya (klik dobel/replay action) ->
@@ -6901,7 +6902,7 @@ export async function receiveWarehouseResiGroupAction(resiGroupId: string, note?
 }
 
 export async function addVendorInvoiceAdjustmentAction(invoiceId: string, input: { kind: VendorInvoiceAdjustmentKind; label: string; amount: number; note?: string }): Promise<void> {
-  await requireInternalRole(await requireSession(), "procurement");
+  await requireInternalRole(await requireSession(), "procurement", "create");
   const db = supabaseServer();
   // BUG FIX 2026-09-12 (user-reported: pilih Denda/Reward tapi nilai invoice tidak berubah) --
   // dua panggilan Supabase di bawah ini SEBELUMNYA tidak pernah dicek errornya (pola bug yang
@@ -6971,7 +6972,7 @@ export async function dismissNotificationAction(id: string): Promise<void> {
  *  KUMULATIF PER SUPPLIER (bukan per MRP), dan notifications tidak punya kolom mrp_id sama sekali.
  */
 export async function resetMrpAction(mrpId: string): Promise<void> {
-  await requireInternalRole(await requireSession(), "ppic");
+  await requireInternalRole(await requireSession(), "ppic", "delete");
   await resetMrpCore(mrpId);
 }
 
@@ -8039,7 +8040,7 @@ async function getAppSettingImpl(key: string): Promise<boolean | null> {
  *  memblokir kalau ada klaim yang sedang diproses akan berubah status. */
 export async function setWeightTolerancePctAction(pct: number): Promise<ActionResult<{ pct: number }>> {
   return toActionResult(async () => {
-    const actor = await requireInternalRoleWithActor("scm");
+    const actor = await requireInternalRoleWithActor("scm", "update");
     if (!Number.isFinite(pct)) throw new Error("Toleransi harus berupa angka.");
     const value = Math.round(pct * 100) / 100;
     if (value < 0 || value > 50) throw new Error("Toleransi harus antara 0% dan 50%.");
@@ -8097,7 +8098,7 @@ export async function importMigrationAction(mrps: MigrationMrp[]): Promise<Actio
 }
 
 async function importMigrationImpl(mrps: MigrationMrp[]): Promise<MigrationImportResult> {
-  requireInternalRole(await requireSession(), "ppic");
+  requireInternalRole(await requireSession(), "ppic", "create");
   if (mrps.length === 0) throw new Error("Tidak ada MRP untuk diimpor.");
   const db = supabaseServer();
 
@@ -8723,7 +8724,7 @@ async function financeApproveMaklonPo(db: SupabaseClient, id: string, actorName?
 }
 
 async function poStepImpl(type: PoType, id: string, asRole: ApprovalRole, action: "APPROVED" | "REJECTED", note?: string): Promise<void> {
-  const actor = await requireInternalRoleWithActor(asRole);
+  const actor = await requireInternalRoleWithActor(asRole, "update");
   const db = supabaseServer();
   const subject = await loadApprovalSubject(db, type, id);
   if (!subject) throw new Error("PO tidak ditemukan.");
@@ -8782,7 +8783,7 @@ export async function rejectPoStepAction(type: PoType, id: string, asRole: Appro
 /** Procurement mengajukan ulang PO yang ditolak: level dihitung ulang dari nilai PO sekarang, approval mulai lagi. */
 export async function resubmitPoAction(type: PoType, id: string): Promise<ActionResult<void>> {
   return toActionResult(async () => {
-    const submitter = await requireInternalRoleWithActor("procurement");
+    const submitter = await requireInternalRoleWithActor("procurement", "update");
     const db = supabaseServer();
     const subject = await loadApprovalSubject(db, type, id);
     if (!subject) throw new Error("PO tidak ditemukan.");
